@@ -480,6 +480,9 @@ end
 
 ---@param overlay SearchOverlay
 function search_overlay.hide(overlay)
+    -- The mouse callback reaches the panel, and through it the canvas, which Hammerspoon would
+    -- then keep for good with its drawing, so the callback goes first.
+    overlay.canvas:mouseCallback(nil)
     overlay.canvas:delete()
 end
 

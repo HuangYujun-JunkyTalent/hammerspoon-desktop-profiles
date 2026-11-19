@@ -37,7 +37,7 @@ local search_windows = {}
 ---@field images IconsAndPreviews
 ---@field requested_preview_ids table<integer, boolean> the windows whose previews were asked for
 ---@field overlay SearchOverlay
----@field event_tap table an hs.eventtap
+---@field event_tap table|nil an hs.eventtap, until the panel closes
 ---@field context SearchContext
 ---@field is_open boolean
 ---@field is_redraw_due boolean whether a redraw waits for the keys and the previews that came at
@@ -145,7 +145,13 @@ function search_windows.close(panel)
         return
     end
     panel.is_open = false
-    panel.event_tap:stop()
+    -- The callback of the tap reaches the panel, so the panel lets the tap go, or Hammerspoon
+    -- would keep both, with the canvas and the previews, for good.
+    local event_tap = panel.event_tap
+    panel.event_tap = nil
+    if event_tap then
+        event_tap:stop()
+    end
     panel.preview_queue:stop()
     search_overlay.hide(panel.overlay)
     panel.context.log.i(search_opening_log.describe(panel.times))

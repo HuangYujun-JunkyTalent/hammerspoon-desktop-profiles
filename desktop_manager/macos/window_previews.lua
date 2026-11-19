@@ -63,7 +63,8 @@ end
 
 ---One run of the helper on a batch of windows.
 ---@class PreviewHelper
----@field task table|nil the hs.task
+---@field task table|nil the hs.task, until the helper ends or stops, because the callbacks of the
+---task reach the helper, and Hammerspoon would keep the task and its callbacks for good
 ---@field rest string the start of a line whose end has not come yet
 ---@field silence_timer table|nil the hs.timer that gives the helper up when no output comes
 ---@field has_exited boolean
@@ -117,6 +118,7 @@ function PreviewQueue:stop()
         if helper.task and helper.task:isRunning() then
             helper.task:terminate()
         end
+        helper.task = nil
     end
 end
 
@@ -197,6 +199,7 @@ end
 ---@param output string|nil the output that the streaming callback has not received
 function PreviewQueue:end_helper(helper, exit_code, output)
     helper.has_exited = true
+    helper.task = nil
     retained_timers.stop(helper.silence_timer)
     helper.silence_timer = nil
     self:read_helper_output(helper, output)

@@ -363,6 +363,21 @@ return {
         end
     end,
 
+    a_closed_search_leaves_no_object_that_its_own_callback_keeps = function()
+        local world = controller_world.start_world()
+        world.advance(controller_world.SETTLE_SECONDS)
+        world.hotkey_by_shortcut[controller_world.SEARCH_SHORTCUT]()
+        world.advance(1)
+        world.press_escape()
+        world.advance(2)
+        world.hotkey_by_shortcut[controller_world.SEARCH_SHORTCUT]()
+        world.advance(0.26)
+        world.hotkey_by_shortcut[controller_world.SEARCH_SHORTCUT]()
+        world.advance(2)
+        expect.equal(world.helpers[2].is_terminated, true)
+        expect.equal(world.list_held_cycles(), {})
+    end,
+
     closing_the_search_terminates_its_helper_and_the_next_opening_takes_previews = function()
         local world = controller_world.start_world()
         world.advance(controller_world.SETTLE_SECONDS)

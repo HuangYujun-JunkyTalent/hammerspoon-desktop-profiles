@@ -211,6 +211,9 @@ local current_world = nil
 ---`windows_without_application[window_id]` makes `application` of the window give nil, as
 ---Hammerspoon may give for a window whose application quits.
 ---Each canvas counts the calls of its `replaceElements` in `replace_count`.
+---`held_callbacks` holds the callbacks of the timers, the event taps, the mouse of the canvases and
+---the tasks, as Hammerspoon keeps them until Lua collects their objects, and
+---`list_held_cycles` names the finished objects whose callbacks reach them.
 ---The fake of the helper of the previews, `capture_window_previews.js`, gives its first line
 ---`helper_start_seconds` after its start, 0.15 by default, and each line takes `snapshot_seconds`,
 ---0.05 by default, which the line also reports as the time of its capture.
@@ -274,6 +277,7 @@ function fake_hammerspoon.install(spec)
         login_time = spec.login_time or spec.macos_start_time or DEFAULT_MACOS_START_TIME,
         login_offset_seconds = spec.seconds_since_login or spec.seconds_since_macos_start or 3600,
         timers = {},
+        held_callbacks = {},
         screens = spec.screens,
         displays = spec.displays,
         applications = {},
@@ -1428,6 +1432,100 @@ function fake_hammerspoon.install(spec)
         new_timer(seconds, callback, false)
     end
 
+    ---Keeps the callback of an object as Hammerspoon keeps it in its registry, until Lua collects
+    ---the object, with whether the object has finished: a timer that no longer runs, a tap that
+    ---stopped, a canvas that was deleted or a task that ended.
+    ---@param kind string
+    ---@param owner table
+    ---@param callback function|nil
+    ---@param is_finished fun(): boolean
+    local function hold_callback(kind, owner, callback, is_finished)
+        if callback then
+            table.insert(world.held_callbacks, {
+                kind = kind,
+                owner = owner,
+                callback = callback,
+                is_finished = is_finished,
+            })
+        end
+    end
+
+    ---Lets go the callbacks of the kind that Hammerspoon keeps for the object.
+    ---@param kind string
+    ---@param owner table
+    local function release_callbacks(kind, owner)
+        for index = #world.held_callbacks, 1, -1 do
+            local held = world.held_callbacks[index]
+            if held.kind == kind and held.owner == owner then
+                table.remove(world.held_callbacks, index)
+            end
+        end
+    end
+
+    ---@param start any
+    ---@param target table
+    ---@return boolean whether the value reaches the target through the keys and the values of
+    ---tables that are not weak, metatables and upvalues, leaving out the global environment and the
+    ---world of the fake, which the code under test does not hold
+    local function reaches(start, target)
+        local seen = { [world] = true, [_G] = true }
+        local pending = { start }
+        local function add(value)
+            local kind = type(value)
+            if (kind == "table" or kind == "function") and not seen[value] then
+                table.insert(pending, value)
+            end
+        end
+        while #pending > 0 do
+            local value = table.remove(pending)
+            if value == target then
+                return true
+            end
+            if not seen[value] then
+                seen[value] = true
+                if type(value) == "table" then
+                    local metatable = getmetatable(value)
+                    local mode = type(metatable) == "table" and rawget(metatable, "__mode") or ""
+                    for key, entry in next, value do
+                        if not mode:find("k", 1, true) then
+                            add(key)
+                        end
+                        if not mode:find("v", 1, true) then
+                            add(entry)
+                        end
+                    end
+                    add(metatable)
+                else
+                    local index = 1
+                    while true do
+                        local name, upvalue = debug.getupvalue(value, index)
+                        if not name then
+                            break
+                        end
+                        if name ~= "_ENV" then
+                            add(upvalue)
+                        end
+                        index = index + 1
+                    end
+                end
+            end
+        end
+        return false
+    end
+
+    ---Lists the objects that Hammerspoon would keep for good: each finished object whose callback
+    ---reaches it, so that Lua never collects the object and Hammerspoon never lets the callback go.
+    ---@return string[] the kind of each such object
+    function world.list_held_cycles()
+        local cycles = {}
+        for _, held in ipairs(world.held_callbacks) do
+            if held.is_finished() and reaches(held.callback, held.owner) then
+                table.insert(cycles, held.kind)
+            end
+        end
+        return cycles
+    end
+
     ---Runs the timers that fall due within the seconds, in the order of their due times.
     ---A callback may move the clock on, such as a decode of a preview, and a timer whose due time
     ---the clock has passed then runs at the time of the clock, so the clock never moves back.
@@ -1650,10 +1748,18 @@ function fake_hammerspoon.install(spec)
                 return (world.macos_start_offset_seconds + world.clock) * NANOSECONDS_PER_SECOND
             end,
             doAfter = function(seconds, callback)
-                return new_timer(seconds, callback, false)
+                local timer = new_timer(seconds, callback, false)
+                hold_callback("timer", timer, callback, function()
+                    return not timer.is_running
+                end)
+                return timer
             end,
             doEvery = function(seconds, callback)
-                return new_timer(seconds, callback, true)
+                local timer = new_timer(seconds, callback, true)
+                hold_callback("timer", timer, callback, function()
+                    return not timer.is_running
+                end)
+                return timer
             end,
         },
         screen = {
@@ -1851,6 +1957,11 @@ function fake_hammerspoon.install(spec)
                     stream_callback, arguments = nil, stream_callback_or_arguments
                 end
                 local task = {}
+                local function has_ended()
+                    return task.isRunning ~= nil and not task:isRunning()
+                end
+                hold_callback("task", task, callback, has_ended)
+                hold_callback("task", task, stream_callback, has_ended)
                 function task:start()
                     if path == OSASCRIPT_PATH and arguments[1]:match("%.applescript$") then
                         if world.is_applescript_start_failing then
@@ -1940,6 +2051,9 @@ function fake_hammerspoon.install(spec)
             event = { types = { keyDown = 10, flagsChanged = 12 } },
             new = function(_, callback)
                 local tap = { is_running = false, callback = callback }
+                hold_callback("event tap", tap, callback, function()
+                    return not tap.is_running
+                end)
                 function tap:start()
                     tap.is_running = true
                     return tap
@@ -2007,6 +2121,10 @@ function fake_hammerspoon.install(spec)
                 end
                 function canvas:mouseCallback(callback)
                     canvas.mouse_callback = callback
+                    release_callbacks("canvas mouse", canvas)
+                    hold_callback("canvas mouse", canvas, callback, function()
+                        return canvas.is_deleted
+                    end)
                     return canvas
                 end
                 function canvas:canvasMouseEvents(down, up, enter_exit, move)
