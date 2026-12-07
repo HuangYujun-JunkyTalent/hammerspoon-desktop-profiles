@@ -21,6 +21,11 @@ return {
         expect.equal(model.values.monitor_matching, "by_count")
         expect.equal(model.defaults.preview_size, { w = 0.1, h = 0.1 })
         expect.equal(model.sections[1].title, "Switching profiles")
+        for _, section in ipairs(model.sections) do
+            for _, row in ipairs(section.rows) do
+                expect.equal(row.name ~= "lid_close_action", true)
+            end
+        end
         world.post_to_webview("settings", { kind = "done" })
         expect.equal(controller.settings_window, nil)
         world.url_handlers["desktop-manager"]("desktop-manager", { action = "open-settings" })

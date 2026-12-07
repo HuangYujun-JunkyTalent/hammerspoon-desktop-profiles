@@ -14,6 +14,7 @@ local extra_desktops = require("desktop_manager.macos.extra_desktops")
 local focus_trace = require("desktop_manager.macos.focus_trace")
 local hidden_application_filter = require("desktop_manager.macos.hidden_application_filter")
 local highlight_colors = require("desktop_manager.core.highlight_colors")
+local lid_close_action = require("desktop_manager.core.lid_close_action")
 local list_known_windows = require("desktop_manager.macos.list_known_windows")
 local live_settings = require("desktop_manager.core.live_settings")
 local locate_desktops = require("desktop_manager.core.locate_desktops")
@@ -52,6 +53,7 @@ local profile_controller = {}
 local NANOSECONDS_PER_SECOND = 1e9
 local MACOS_START_TIME_COMMAND = "/usr/sbin/sysctl -n kern.boottime"
 local LOGIN_COMMAND = "/usr/bin/id -un; /bin/date +%s; LC_ALL=C /usr/bin/who"
+local LID_STATE_COMMAND = "/usr/sbin/ioreg -r -k AppleClamshellState -d 1"
 
 local NOTIFICATION_TITLE = "Desktop Manager"
 local FAILURE_ALERT_SECONDS = 8
@@ -177,6 +179,9 @@ function ProfileController:refresh_menu()
         end,
         open_settings_window = function()
             self:open_settings_window()
+        end,
+        toggle_lid_sleep = function()
+            self:toggle_lid_sleep()
         end,
         choose_app_number = function(app_number, bundle_id, app_name)
             self:choose_app_number(app_number, bundle_id, app_name)
@@ -1955,7 +1960,54 @@ end
 ---After a change, the windows of the active profile go back to their places, and the empty desktops
 ---beyond the number of each display go away.
 ---Without an active profile, a change leaves the windows and the desktops to macOS.
+---@return boolean|nil whether the lid of the Mac is closed, or nil when macOS names no lid
+local function read_lid_closed()
+    return lid_close_action.parse_lid_closed(hs.execute(LID_STATE_COMMAND))
+end
+
+---Reads the lid at each change of the monitors, because macOS takes the built-in screen away when
+---the lid closes while an external monitor keeps the Mac awake, and puts the Mac to sleep when the
+---lid has just closed and the setting lid_close_action says so.
+---The change of the monitors goes on as usual, so that the active profile restores its layout for
+---the external monitors alone at the wake.
+function ProfileController:handle_lid()
+    local was_lid_closed = self.is_lid_closed
+    self.is_lid_closed = read_lid_closed()
+    if
+        lid_close_action.is_sleep_due(
+            was_lid_closed,
+            self.is_lid_closed,
+            self.settings.lid_close_action
+        )
+    then
+        self.log.i("the lid closed, so the Mac goes to sleep, as the setting lid_close_action says")
+        hs.caffeinate.systemSleep()
+    end
+end
+
+---Switches whether closing the lid with an external monitor puts the Mac to sleep, saves the
+---choice with the profiles, and says the new choice in an alert.
+---A choice equal to the value of `default_settings.lua` drops the saved choice, so that a later
+---edit of the file changes it.
+function ProfileController:toggle_lid_sleep()
+    local value = self.settings.lid_close_action == lid_close_action.SLEEP
+            and lid_close_action.KEEP_RUNNING
+        or lid_close_action.SLEEP
+    local override = value ~= self.base_settings.lid_close_action and value or nil
+    self:set_live_setting("lid_close_action", override)
+    if self.settings.lid_close_action ~= value then
+        return
+    end
+    hs.alert.show(
+        value == lid_close_action.SLEEP
+                and "Closing the lid with an external monitor puts the Mac to sleep"
+            or "Closing the lid with an external monitor keeps the Mac running"
+    )
+    self:refresh_menu()
+end
+
 function ProfileController:handle_screens_changed()
+    self:handle_lid()
     if self.screen_timer == nil and read_screens.read_signature() == self.screen_signature then
         return
     end
@@ -2172,6 +2224,9 @@ function ProfileController:list_shortcut_actions()
         open_settings_window = function()
             self:open_settings_window()
         end,
+        toggle_lid_sleep = function()
+            self:toggle_lid_sleep()
+        end,
     })
 end
 
@@ -2330,6 +2385,7 @@ function profile_controller.start(unchecked_settings, shortcuts)
     end
     controller:pause_at_start(read_start())
     controller.screen_signature = read_screens.read_signature()
+    controller.is_lid_closed = read_lid_closed()
     controller:refill_named_bundle_ids()
     controller.window_filter = track_windows.new_filter(controller.named_bundle_ids)
     controller.known_windows = list_known_windows.new(

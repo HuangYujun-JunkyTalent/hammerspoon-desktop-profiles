@@ -11,6 +11,7 @@ local shortcut_actions = {}
 ---@field reset_app_numbers fun()
 ---@field toggle_window_search fun()
 ---@field open_settings_window fun()
+---@field toggle_lid_sleep fun()
 
 ---The actions of the profiles, the application numbers and the search of the windows, with their
 ---default shortcuts.
@@ -100,6 +101,16 @@ function shortcut_actions.list(profile_count, app_number_count, handlers)
         title = "Open the window Settings of the desktop manager",
         on_press = function()
             handlers.open_settings_window()
+        end,
+    })
+    -- L for the lid, a key that no shortcut of macOS holds with Control-Option-Command.
+    table.insert(actions, {
+        id = "lid.toggle_sleep",
+        group = "Settings",
+        title = "Switch whether closing the lid with an external monitor puts the Mac to sleep",
+        default = { modifiers = { "ctrl", "alt", "cmd" }, key = "l" },
+        on_press = function()
+            handlers.toggle_lid_sleep()
         end,
     })
     return actions

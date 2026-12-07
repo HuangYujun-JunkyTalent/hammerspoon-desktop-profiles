@@ -20,6 +20,7 @@ local function record_handler_calls()
         reset_app_numbers = record("reset_app_numbers"),
         toggle_window_search = record("toggle_window_search"),
         open_settings_window = record("open_settings_window"),
+        toggle_lid_sleep = record("toggle_lid_sleep"),
     },
         calls
 end
@@ -42,6 +43,7 @@ return {
             "app_numbers.reset",
             "window_search.toggle",
             "settings.open",
+            "lid.toggle_sleep",
         })
     end,
 
@@ -64,6 +66,7 @@ return {
             "ctrl+alt 0",
             "ctrl+alt+cmd space",
             "none",
+            "ctrl+alt+cmd l",
         })
         expect.equal(calls, {
             { "toggle_profile", 1 },
@@ -73,6 +76,7 @@ return {
             { "reset_app_numbers" },
             { "toggle_window_search" },
             { "open_settings_window" },
+            { "toggle_lid_sleep" },
         })
     end,
 }

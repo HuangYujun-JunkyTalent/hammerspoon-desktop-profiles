@@ -368,6 +368,7 @@ Each tool hands the module its actions with their default shortcuts, and the mod
 | Profiles | Clear profile N, after a confirmation | Control-Option-Command with 1 to 9 |
 | Application numbers | Show the windows of application N, and Return every application number to the default | Control-Option with 1 to 9, and with 0 |
 | Window search | Show the search of the windows, or close it | Control-Option-Command-Space |
+| Settings | Switch whether closing the lid with an external monitor puts the Mac to sleep | Control-Option-Command-L |
 | Window tiling | Fill the screen, and the four halves | Control-Option with Return and the arrows |
 
 "Keyboard shortcuts…" in the menu bar item ◧ opens a window with one row per action, grouped by tool, with each shortcut drawn as its keys, such as ⌃ ⌥ ⌘ Space.
@@ -408,7 +409,7 @@ The file can be edited by hand as well, followed by Reload Config:
 }
 ```
 
-The names of the actions are `profiles.toggle.N`, `profiles.deactivate`, `profiles.clear.N`, `app_numbers.press.N`, `app_numbers.reset`, `window_search.toggle` and `tiling.<position>`, with the positions of [the section on tiling](#control-option-with-return-or-an-arrow-tiles-the-focused-window).
+The names of the actions are `profiles.toggle.N`, `profiles.deactivate`, `profiles.clear.N`, `app_numbers.press.N`, `app_numbers.reset`, `window_search.toggle`, `lid.toggle_sleep` and `tiling.<position>`, with the positions of [the section on tiling](#control-option-with-return-or-an-arrow-tiles-the-focused-window).
 The modifiers are `ctrl`, `alt`, `shift`, `cmd` and `fn`, and the keys are the names of `hs.keycodes.map`, such as `a`, `5`, `space`, `return` or `left`.
 
 The module leaves out a shortcut in two cases, and a notification and the console name each one.
@@ -418,6 +419,18 @@ The module leaves out a shortcut in two cases, and a notification and the consol
 
 The list of application numbers stays open while you hold the modifiers of the shortcut that opened it.
 The keys inside the search and the list, such as Escape, Return, Tab and the arrows, are fixed.
+
+## "Sleep when the lid closes with an external monitor" in the menu bar item puts the Mac to sleep at the closing of the lid
+
+macOS keeps a Mac running on its external monitors when the lid closes while the Mac runs on power, and puts it to sleep when the lid closes without an external monitor.
+"Sleep when the lid closes with an external monitor" in the menu bar item ◧, or Control-Option-Command-L, switches between the two when an external monitor is connected, and an alert names the new choice.
+A check mark shows while the item puts the Mac to sleep.
+The choice is saved with the profiles in `~/.hammerspoon/desktop-manager-state.json`, over the setting `lid_close_action` of `desktop_manager/default_settings.lua`, and a choice equal to the file drops the saved one.
+
+With the check mark, the desktop manager reads the lid with `ioreg -r -k AppleClamshellState -d 1` at each change of the monitors, which the closing of the lid brings because macOS takes the built-in screen away, and puts the Mac to sleep when the lid has just closed.
+A wake with the lid closed, such as from a key of an external keyboard, keeps the Mac running on the external monitor, because only a closing of the lid puts it to sleep.
+The change of the monitors goes on as usual, so the active profile restores its layout for the external monitors at the wake.
+Without an external monitor, macOS puts the Mac to sleep either way, and the desktop manager cannot keep it running, because only `pmset -a disablesleep 1` with root rights stops that sleep.
 
 ## "Settings…" in the menu bar item changes the behaviour of the desktop manager while it runs
 
@@ -489,6 +502,7 @@ The file writes each choice through its module, such as `list_layout.ROWS` for `
 | `title_line_count` | 2 | yes | the most lines of a title under `wrap` |
 | `url_event_name` | `desktop-manager` | no | the host of the URLs, as [the section on URLs](#a-url-reaches-every-action-of-the-desktop-manager) explains |
 | `pause_after_login_seconds` | 300 | yes | the time after a login within which the first start of Hammerspoon pauses the active profile, and 0 turns the pause off, as [the section on the pause](#the-first-start-of-hammerspoon-soon-after-a-login-pauses-the-active-profile) explains |
+| `lid_close_action` | `keep_running` | no, the menu bar item | what closing the lid does while an external monitor keeps the Mac awake: `keep_running` leaves the Mac running on the external monitor, as macOS does by itself, and `sleep` puts the Mac to sleep, as [the section on the lid](#sleep-when-the-lid-closes-with-an-external-monitor-in-the-menu-bar-item-puts-the-mac-to-sleep-at-the-closing-of-the-lid) explains |
 | `show_focus_trace_item` | `false` | no | whether the menu bar item offers the trace of the focus and the desktops, as [the section on the diagnostics](#diagnostics-in-the-hammerspoon-console-show-what-the-desktop-manager-reads) explains |
 | `timing` | | no | the waits and time limits of a switch, in seconds |
 

@@ -2,6 +2,7 @@ local concealment_method = require("desktop_manager.core.concealment_method")
 local deep_copy = require("desktop_manager.core.deep_copy")
 local enumeration = require("desktop_manager.core.enumeration")
 local hidden_application_windows = require("desktop_manager.core.hidden_application_windows")
+local lid_close_action = require("desktop_manager.core.lid_close_action")
 local list_layout = require("desktop_manager.core.list_layout")
 local list_sizing = require("desktop_manager.core.list_sizing")
 local match_windows_by = require("desktop_manager.core.match_windows_by")
@@ -12,7 +13,8 @@ local settings_check = require("desktop_manager.core.settings_check")
 local title_overflow = require("desktop_manager.core.title_overflow")
 local unmatched_window_action = require("desktop_manager.core.unmatched_window_action")
 
----The settings that the window "Settings…" changes while the desktop manager runs.
+---The settings that the window "Settings…" or the menu bar item changes while the desktop manager
+---runs.
 ---A choice of the window is an override, which the state saves over the value of
 ---`default_settings.lua`, and the value of the file comes back when the override goes.
 ---The monitor matching is the one option that the state holds in a field of its own, because the
@@ -53,6 +55,8 @@ live_settings.SECTION = enumeration.define({
 ---@field step number|nil the step of the slider
 ---@field is_integer boolean|nil whether a number is a whole number
 ---@field is_kept_in_state boolean|nil whether the state holds the value in a field of its own
+---@field is_in_menu boolean|nil whether the menu bar item changes the setting, and the window
+---leaves it out
 
 ---The settings of the window, in the order of the window.
 ---@type LiveSetting[]
@@ -139,6 +143,21 @@ live_settings.ENTRIES = {
         maximum = 1800,
         step = 30,
         is_integer = true,
+    },
+    {
+        name = "lid_close_action",
+        section = live_settings.SECTION.MONITORS_AND_LOGIN,
+        label = "Closing the lid with an external monitor",
+        description = "Closing the lid while an external monitor keeps the Mac awake",
+        kind = live_settings.KIND.CHOICE,
+        choices = {
+            {
+                value = lid_close_action.KEEP_RUNNING,
+                label = "Keeps running on the external monitor",
+            },
+            { value = lid_close_action.SLEEP, label = "Puts the Mac to sleep" },
+        },
+        is_in_menu = true,
     },
     {
         name = "hidden_application_windows",

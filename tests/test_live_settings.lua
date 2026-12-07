@@ -2,6 +2,7 @@ local default_settings = require("desktop_manager.default_settings")
 local expect = require("tests.expect")
 local concealment_method = require("desktop_manager.core.concealment_method")
 local hidden_application_windows = require("desktop_manager.core.hidden_application_windows")
+local lid_close_action = require("desktop_manager.core.lid_close_action")
 local list_layout = require("desktop_manager.core.list_layout")
 local list_sizing = require("desktop_manager.core.list_sizing")
 local live_settings = require("desktop_manager.core.live_settings")
@@ -32,6 +33,7 @@ local VALUES_BY_CHOICE = {
         hidden_application_windows.LIST_WHERE_FOUND,
         hidden_application_windows.LIST_ALL,
     },
+    lid_close_action = { lid_close_action.KEEP_RUNNING, lid_close_action.SLEEP },
     list_layout = { list_layout.COLUMNS, list_layout.COLUMNS_PER_DISPLAY, list_layout.ROWS },
     list_sizing = { list_sizing.FILL_SCREEN, list_sizing.FIXED },
     match_windows_by = { match_windows_by.TITLE, match_windows_by.ID },

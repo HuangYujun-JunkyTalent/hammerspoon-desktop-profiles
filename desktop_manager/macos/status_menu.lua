@@ -1,9 +1,11 @@
 local app_numbers = require("desktop_manager.core.app_numbers")
+local lid_close_action = require("desktop_manager.core.lid_close_action")
 local profile_state = require("desktop_manager.core.profile_state")
 
 local status_menu = {}
 
 local MENU_BAR_SYMBOL = "◧"
+local LID_SLEEP_TITLE = "Sleep when the lid closes with an external monitor"
 
 ---@class StatusMenuActions
 ---@field toggle_profile fun(number: integer)
@@ -19,6 +21,7 @@ local MENU_BAR_SYMBOL = "◧"
 ---@field open_app_pool_window fun()
 ---@field open_shortcut_window fun()
 ---@field open_settings_window fun()
+---@field toggle_lid_sleep fun()
 
 ---The numbers of the active profile, or of profile 0 while no profile is active, each with a
 ---submenu that gives it to the application that was in front when the menu opened, or returns it to
@@ -139,9 +142,9 @@ local function build_active_profile_items(state, settings, actions)
     }
 end
 
----The menu in four groups: the profiles, the actions on the active profile, the application
----numbers, and the windows of the desktop manager with the diagnostics, and the trace of the focus
----while the setting show_focus_trace_item is on.
+---The menu in five groups: the profiles, the actions on the active profile, the application
+---numbers, the sleep at the closing of the lid, and the windows of the desktop manager with the
+---diagnostics, and the trace of the focus while the setting show_focus_trace_item is on.
 ---@param state State
 ---@param settings Settings
 ---@param actions StatusMenuActions
@@ -158,6 +161,12 @@ local function build_items(state, settings, actions)
     table.insert(items, {
         title = "Application numbers",
         menu = build_app_number_items(numbering_profile, settings.app_number_count, actions),
+    })
+    table.insert(items, SEPARATOR)
+    table.insert(items, {
+        title = LID_SLEEP_TITLE,
+        state = settings.lid_close_action == lid_close_action.SLEEP and "on" or "off",
+        fn = actions.toggle_lid_sleep,
     })
     table.insert(items, SEPARATOR)
     table.insert(items, { title = "Settings…", fn = actions.open_settings_window })

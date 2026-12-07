@@ -25,6 +25,8 @@ return {
             "-",
             "Application numbers",
             "-",
+            "Sleep when the lid closes with an external monitor",
+            "-",
             "Settings…",
             "Managed applications…",
             "Keyboard shortcuts…",

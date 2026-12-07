@@ -1,5 +1,6 @@
 local concealment_method = require("desktop_manager.core.concealment_method")
 local hidden_application_windows = require("desktop_manager.core.hidden_application_windows")
+local lid_close_action = require("desktop_manager.core.lid_close_action")
 local list_layout = require("desktop_manager.core.list_layout")
 local list_sizing = require("desktop_manager.core.list_sizing")
 local match_windows_by = require("desktop_manager.core.match_windows_by")
@@ -85,6 +86,8 @@ local default_settings = {}
 ---@field pause_after_login_seconds number the first start of Hammerspoon after a login pauses the
 ---updates of the active profile when it comes less than this many seconds after the minute of the
 ---login, or after the start of macOS when the login cannot be read, and 0 never pauses them
+---@field lid_close_action LidCloseAction what closing the lid does while an external monitor keeps
+---the Mac awake: keep running on the external monitors, or sleep
 ---@field show_focus_trace_item boolean whether the menu bar item offers the trace of the focus
 ---and the desktops, a debug mode that writes the activations of the applications, the focus of
 ---the windows and the changes of the desktops to a file
@@ -114,6 +117,7 @@ function default_settings.create(state_file_path)
         title_line_count = 2,
         builtin_screen_name_patterns = { "^Built%-in", "内建", "內建" },
         pause_after_login_seconds = 300,
+        lid_close_action = lid_close_action.KEEP_RUNNING,
         show_focus_trace_item = false,
         timing = {
             poll_interval_seconds = 0.05,

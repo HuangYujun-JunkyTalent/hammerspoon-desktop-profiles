@@ -2,6 +2,7 @@
 local concealment_method = require("desktop_manager.core.concealment_method")
 local hidden_application_windows = require("desktop_manager.core.hidden_application_windows")
 local highlight_colors = require("desktop_manager.core.highlight_colors")
+local lid_close_action = require("desktop_manager.core.lid_close_action")
 local list_layout = require("desktop_manager.core.list_layout")
 local list_sizing = require("desktop_manager.core.list_sizing")
 local match_windows_by = require("desktop_manager.core.match_windows_by")
@@ -170,6 +171,7 @@ local CHECKS = {
     build_closed_set_check("hidden_application_windows", hidden_application_windows, "choice"),
     build_closed_set_check("concealment_method", concealment_method, "concealment method"),
     check_pause_after_login_seconds,
+    build_closed_set_check("lid_close_action", lid_close_action, "action"),
     check_show_focus_trace_item,
 }
 

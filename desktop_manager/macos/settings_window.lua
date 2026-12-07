@@ -45,22 +45,25 @@ local WINDOW_SIZE = { w = 680, h = 780 }
 local function build_model(actions)
     local sections, section_by_title = {}, {}
     for _, entry in ipairs(live_settings.ENTRIES) do
-        local section = section_by_title[entry.section]
-        if not section then
-            section = { title = entry.section, rows = {} }
-            section_by_title[entry.section] = section
-            table.insert(sections, section)
+        -- The menu bar item changes a setting of the menu, so the window leaves it out.
+        if not entry.is_in_menu then
+            local section = section_by_title[entry.section]
+            if not section then
+                section = { title = entry.section, rows = {} }
+                section_by_title[entry.section] = section
+                table.insert(sections, section)
+            end
+            table.insert(section.rows, {
+                name = entry.name,
+                label = entry.label,
+                description = entry.description,
+                kind = entry.kind,
+                choices = entry.choices,
+                minimum = entry.minimum,
+                maximum = entry.maximum,
+                step = entry.step,
+            })
         end
-        table.insert(section.rows, {
-            name = entry.name,
-            label = entry.label,
-            description = entry.description,
-            kind = entry.kind,
-            choices = entry.choices,
-            minimum = entry.minimum,
-            maximum = entry.maximum,
-            step = entry.step,
-        })
     end
     return {
         sections = sections,

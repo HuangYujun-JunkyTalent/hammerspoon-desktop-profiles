@@ -126,6 +126,7 @@ local MACOS_START_TIME_COMMAND = "/usr/sbin/sysctl -n kern.boottime"
 local DEFAULT_MACOS_START_TIME = 1729500000
 local LOGIN_COMMAND = "/usr/bin/id -un; /bin/date +%s; LC_ALL=C /usr/bin/who"
 local USER_NAME = "tester"
+local LID_STATE_COMMAND = "/usr/sbin/ioreg -r -k AppleClamshellState -d 1"
 
 ---The answer of the fake of `hs.execute` to each command that it runs, as the output and whether
 ---the command succeeded.
@@ -156,6 +157,16 @@ local COMMAND_ANSWERS = {
             reading_time,
             console_line,
             USER_NAME
+        ),
+            true
+    end,
+    [LID_STATE_COMMAND] = function(world)
+        if world.is_lid_closed == nil then
+            return "", true
+        end
+        return string.format(
+            '+-o AppleARMPE  <class AppleARMPE>\n    {\n      "AppleClamshellState" = %s\n    }\n',
+            world.is_lid_closed and "Yes" or "No"
         ),
             true
     end,
@@ -264,6 +275,8 @@ local current_world = nil
 ---the time.
 ---`on_window_manager_read` is called at each read of the accessibility tree of WindowManager.
 ---`execute_calls` counts the calls of `hs.execute` that export the shortcuts of macOS.
+---`is_lid_closed`, false by default, is the state of the lid that `ioreg` reports, and nil makes
+---`ioreg` name no lid, and `sleep_count` counts the calls of `hs.caffeinate.systemSleep`.
 ---`unwritable_paths[path]` makes `hs.json.write` fail for that path and leave the file as it was.
 ---@param spec FakeWorldSpec
 ---@return table world
@@ -378,6 +391,8 @@ function fake_hammerspoon.install(spec)
         on_mission_control_open = nil,
         key_wait_seconds = 0,
         window_levels = { overlay = 102, screenSaver = 1000 },
+        is_lid_closed = false,
+        sleep_count = 0,
     }
     current_world = world
 
@@ -1869,6 +1884,11 @@ function fake_hammerspoon.install(spec)
                     }
                 end,
             },
+        },
+        caffeinate = {
+            systemSleep = function()
+                world.sleep_count = world.sleep_count + 1
+            end,
         },
         execute = function(command)
             local answer = COMMAND_ANSWERS[command]
