@@ -412,6 +412,97 @@ return {
         expect.equal(is_done, false)
     end,
 
+    a_read_that_raises_in_a_step_closes_mission_control_and_ends_the_opening = function()
+        local world = start_world({ 3, 14, 64, 65 }, { 7 })
+        world.swallows_timer_errors = true
+        local failures = nil
+        local failed_steps_before = mission_control_desktops.count_failed_steps()
+        mission_control_desktops.edit(
+            { edit_of(BUILTIN_SCREEN, 0, { 64, 65 }) },
+            keep_no_desktop,
+            fake_worlds.create_default_timing(),
+            function(step_failures)
+                failures = step_failures
+            end
+        )
+        while #world.mission_control_actions == 0 do
+            world.advance(0.01)
+        end
+        world.desktop_read_error = "macOS did not report its desktops: transient"
+        world.advance(SETTLE_SECONDS)
+        expect.equal(world.timer_errors, {})
+        expect.equal(world.mission_control_actions, { "remove 65" })
+        expect.equal(world.is_mission_control_open, false)
+        expect.present(failures, "the failures of the opening")
+        ---@cast failures string[]
+        expect.equal(#failures, 1)
+        expect.present(
+            failures[1]:find(
+                "A step in Mission Control failed: .*macOS did not report its desktops: transient"
+            ),
+            "the error of the step in the failure"
+        )
+        expect.equal(failures[1]:find("\n", 1, true), nil)
+        expect.equal(mission_control_desktops.count_failed_steps(), failed_steps_before + 1)
+    end,
+
+    a_raised_read_before_the_press_ends_the_press_with_a_failure = function()
+        local world = start_world({ 3, 14, 64 }, { 7 })
+        world.swallows_timer_errors = true
+        local result = "pending"
+        mission_control_desktops.edit_and_show_space(
+            { edit_of(BUILTIN_SCREEN, 0, { 64 }) },
+            14,
+            keep_no_desktop,
+            fake_worlds.create_default_timing(),
+            function(failures)
+                result = failures[1] or "shown"
+            end
+        )
+        while #world.mission_control_actions == 0 do
+            world.advance(0.01)
+        end
+        world.desktop_read_error = "macOS did not report its desktops: transient"
+        world.advance(SETTLE_SECONDS)
+        expect.equal(world.timer_errors, {})
+        expect.equal(world.desktop_presses, {})
+        expect.equal(world.is_mission_control_open, false)
+        expect.present(
+            result:find("^A step in Mission Control failed: "),
+            "the failure of the step"
+        )
+    end,
+
+    a_stop_while_mission_control_still_opens_closes_it_once_it_shows = function()
+        local world = start_world({ 3, 14 }, { 7 })
+        world.mission_control_open_delay_seconds = 0.5
+        local is_done = false
+        mission_control_desktops.show_space(14, fake_worlds.create_default_timing(), function()
+            is_done = true
+        end)
+        while not world.is_mission_control_opening do
+            world.advance(0.01)
+        end
+        expect.equal(mission_control_desktops.stop_openings(), false)
+        world.advance(SETTLE_SECONDS)
+        expect.equal(world.mission_control_openings, 1)
+        expect.equal(world.is_mission_control_open, false)
+        expect.equal(world.is_mission_control_opening, false)
+        expect.equal(world.desktop_presses, {})
+        expect.equal(is_done, false)
+    end,
+
+    a_stop_after_an_opening_ended_toggles_nothing_later = function()
+        local world = start_world({ 3, 14 }, { 7 })
+        world.mission_control_open_delay_seconds = 0.5
+        expect.equal(show_and_settle(world, 14), "shown")
+        local openings = world.mission_control_openings
+        expect.equal(mission_control_desktops.stop_openings(), false)
+        world.advance(SETTLE_SECONDS)
+        expect.equal(world.mission_control_openings, openings)
+        expect.equal(world.is_mission_control_open, false)
+    end,
+
     a_desktop_that_shows_needs_no_opening = function()
         local world = start_world({ 3, 14 }, { 7 })
         expect.equal(show_and_settle(world, 7), "shown")

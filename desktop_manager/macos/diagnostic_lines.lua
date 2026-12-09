@@ -111,8 +111,9 @@ end
 ---@param configuration_key string the monitor configuration now
 ---@param active_arrangement Arrangement|nil the arrangement of the active profile for the monitor
 ---configuration
----@return string[] the active profile, whether it arranges the configuration, and the desktops and
----the focus that its arrangement records
+---@return string[] the active profile, whether it arranges the configuration, the monitor
+---configurations whose records are held, and the desktops and the focus that its arrangement
+---records
 function diagnostic_lines.describe_profile(state, configuration_key, active_arrangement)
     local lines = {}
     add(
@@ -120,6 +121,9 @@ function diagnostic_lines.describe_profile(state, configuration_key, active_arra
         state.is_active_profile_paused and "active profile: %s, paused" or "active profile: %s",
         tostring(state.active_profile_number)
     )
+    for _, held_key in ipairs(state.unrestored_configuration_keys) do
+        add(lines, "records of %s held after an arrangement that did not finish", held_key)
+    end
     local active_number = state.active_profile_number
     if
         active_number

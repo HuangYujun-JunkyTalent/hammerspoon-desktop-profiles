@@ -337,9 +337,11 @@ end
 ---The desktops of `plan.shown_desktops` are left to the caller, which shows the desktop of the
 ---screen of the focus in the last opening of Mission Control, after the removal of the extra
 ---desktops.
+---A step that raised ends the restore with its error among the failures, and `on_done` hears that
+---it raised, because the windows and the desktops may then sit halfway.
 ---@param plan RestorePlan
 ---@param context RestoreContext
----@param on_done fun(failures: string[])
+---@param on_done fun(failures: string[], has_raised: boolean)
 function restore_windows.apply(plan, context, on_done)
     local failures = {}
     local steps = {}
@@ -354,7 +356,7 @@ function restore_windows.apply(plan, context, on_done)
         if error_message then
             table.insert(failures, error_message)
         end
-        on_done(failures)
+        on_done(failures, error_message ~= nil)
     end)
 end
 

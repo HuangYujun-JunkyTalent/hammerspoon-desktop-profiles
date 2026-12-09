@@ -40,15 +40,55 @@ local log = nil
 ---at the time the callback was made.
 local stopped_count = 0
 
+---The number of the toggles that `open_mission_control` made or skipped because Mission Control
+---showed already, which the close of `stop_openings` compares with the number at the stop.
+local opening_toggle_count = 0
+
+---The number of the steps of an opening that raised an error, as `end_opening_after_error` says,
+---which a switch or a restore compares with the number at its start, because such a step ends the
+---opening with an ordinary failure, while the windows and the desktops may sit halfway.
+local failed_step_count = 0
+
+---An opening of Mission Control from its start in `run_opening` to the call of its `on_done`.
+---@class RunningOpening
+---@field timing Timing
+---@field failures string[] the failures of the edits and the press, which `on_done` receives
+---@field on_done fun(failures: string[])
+---@field is_ended boolean whether `on_done` was called or is about to be called
+
+---The opening that runs, which each callback made during it ends with a failure when the callback
+---raises an error.
+---@type RunningOpening|nil
+local running_opening = nil
+
+---The toggle of `open_mission_control` that has opened Mission Control while the group of the
+---display has not shown yet, so that `stop_openings` closes Mission Control once the group shows.
+---@type {screen_id: integer, timeout_seconds: number}|nil
+local pending_toggle = nil
+
+local end_opening_after_error
+
 ---Wraps a callback of the opening that runs, so that the callback does nothing once
----`stop_openings` has stopped that opening.
+---`stop_openings` has stopped that opening or the opening has ended.
+---An error of the callback ends the opening with a failure, as `end_opening_after_error` says,
+---because a read of macOS that raises inside a timer would otherwise leave Mission Control open and
+---the work unfinished until the watchdog stops it.
 ---@param callback function
 ---@return function
 local function continue_opening(callback)
     local stopped_before = stopped_count
+    local opening = running_opening
     return function(...)
-        if stopped_before == stopped_count then
+        if stopped_before ~= stopped_count or opening and opening.is_ended then
+            return
+        end
+        if not opening then
             callback(...)
+            return
+        end
+        local is_successful, failure = xpcall(callback, debug.traceback, ...)
+        if not is_successful then
+            end_opening_after_error(opening, tostring(failure))
         end
     end
 end
@@ -62,21 +102,9 @@ end
 ---@param on_done fun(is_met: boolean)
 local function wait_while_opening(is_met, timeout_seconds, interval_seconds, on_done)
     local stopped_before = stopped_count
-    local function is_stopped()
-        return stopped_before ~= stopped_count
-    end
-    poll_until.wait(
-        function()
-            return is_stopped() or is_met()
-        end,
-        timeout_seconds,
-        interval_seconds,
-        function(has_met)
-            if not is_stopped() then
-                on_done(has_met)
-            end
-        end
-    )
+    poll_until.wait(function()
+        return stopped_before ~= stopped_count or is_met()
+    end, timeout_seconds, interval_seconds, continue_opening(on_done))
 end
 
 ---@return table an hs.logger, made at the first opening, because the tests load this module
@@ -239,8 +267,15 @@ local function open_mission_control(screen_id, timing, on_open, on_failure)
             end
             local released_at = hs.timer.secondsSinceEpoch()
             local was_open = find_display_group(screen_id) ~= nil
+            opening_toggle_count = opening_toggle_count + 1
+            local toggle = nil
             if not was_open then
                 hs.spaces.toggleMissionControl()
+                toggle = {
+                    screen_id = screen_id,
+                    timeout_seconds = timing.mission_control_timeout_seconds,
+                }
+                pending_toggle = toggle
             end
             poll_until.wait(
                 function()
@@ -249,6 +284,9 @@ local function open_mission_control(screen_id, timing, on_open, on_failure)
                 timing.mission_control_timeout_seconds,
                 MISSION_CONTROL_POLL_SECONDS,
                 continue_opening(function(is_shown)
+                    if pending_toggle == toggle then
+                        pending_toggle = nil
+                    end
                     get_log().f(
                         "%.2f seconds for the release of the modifiers,"
                             .. " %.2f seconds until Mission Control showed",
@@ -875,21 +913,26 @@ local function run_opening(edits, space_id, find_keeping_window, timing, chosen_
         return
     end
     local screen_id = screen:id()
+    ---@type RunningOpening
+    local opening = { timing = timing, failures = {}, on_done = on_done, is_ended = false }
+    local failures = opening.failures
+    local function end_opening()
+        opening.is_ended = true
+        on_done(failures)
+    end
+    running_opening = opening
     focus_application(chosen_window, space_id, timing, function(focus)
         open_mission_control(screen_id, timing, function()
-            local failures = {}
             apply_edits(edits_with_work, find_keeping_window, timing, failures, function()
                 if space_id == nil or read_desktops.is_space_active(space_id) then
-                    close_mission_control(screen_id, timing, function()
-                        on_done(failures)
-                    end)
+                    close_mission_control(screen_id, timing, end_opening)
                     return
                 end
                 press_thumbnail(space_id, screen_id, timing, focus, function(error_message)
                     if error_message then
                         table.insert(failures, error_message)
                     end
-                    on_done(failures)
+                    end_opening()
                 end)
             end)
         end, function(error_message)
@@ -898,7 +941,8 @@ local function run_opening(edits, space_id, find_keeping_window, timing, chosen_
                 ---@cast space_id integer
                 log_failure_after_focus(describe_desktop(space_id), focus, error_message)
             end
-            on_done({ error_message })
+            table.insert(failures, error_message)
+            end_opening()
         end)
     end)
 end
@@ -934,17 +978,91 @@ function mission_control_desktops.edit_and_show_space(
     run_opening(edits, space_id, find_keeping_window, timing, nil, on_done)
 end
 
----Stops the openings that run, so that their later steps focus, open, press, add and remove
----nothing and their callbacks are not called, and closes Mission Control by a toggle when the
----group of a display shows, as after a step of the desktop manager that stopped halfway.
----@return boolean whether Mission Control showed
-function mission_control_desktops.stop_openings()
-    stopped_count = stopped_count + 1
+---@return boolean whether the group of a display showed, so that a toggle closed Mission Control
+local function close_shown_mission_control()
     for _, screen in ipairs(hs.screen.allScreens()) do
         if find_display_group(screen:id()) then
             hs.spaces.toggleMissionControl()
             return true
         end
+    end
+    return false
+end
+
+---Closes Mission Control once the group of the display of a toggle that is still opening shows, up
+---to the timeout of the opening, unless another opening has toggled Mission Control or found it
+---open since the stop.
+---A toggle before the group shows is left out, because no measurement shows what Mission Control
+---does with a toggle during its animation.
+---@param toggle {screen_id: integer, timeout_seconds: number}
+local function close_once_shown(toggle)
+    local toggle_count_at_stop = opening_toggle_count
+    poll_until.wait(
+        function()
+            return find_display_group(toggle.screen_id) ~= nil
+        end,
+        toggle.timeout_seconds,
+        MISSION_CONTROL_POLL_SECONDS,
+        function(is_shown)
+            if is_shown and opening_toggle_count == toggle_count_at_stop then
+                get_log().i("closing Mission Control, which was still opening at the stop")
+                hs.spaces.toggleMissionControl()
+            end
+        end
+    )
+end
+
+---Ends the opening after a callback of one of its steps raised an error: logs the error, closes
+---Mission Control by a toggle when the group of a display shows, and calls `on_done` with the
+---failures so far and the failure of the step, after the gap of a press, as after a close of
+---Mission Control at the end of the opening.
+---A stop during the gap calls nothing back, as for the other callbacks of the opening.
+---@param opening RunningOpening
+---@param failure string the error with its traceback
+end_opening_after_error = function(opening, failure)
+    get_log().e("A step in Mission Control failed: " .. failure)
+    if opening.is_ended then
+        return
+    end
+    opening.is_ended = true
+    failed_step_count = failed_step_count + 1
+    local is_closed, close_failure = pcall(close_shown_mission_control)
+    if not is_closed then
+        get_log().e("Closing Mission Control after the failed step failed: " .. close_failure)
+    end
+    table.insert(
+        opening.failures,
+        "A step in Mission Control failed: " .. (failure:match("^[^\n]*") or failure)
+    )
+    local stopped_before = stopped_count
+    retained_timers.after(opening.timing.mission_control_press_gap_seconds, function()
+        if stopped_before == stopped_count then
+            opening.on_done(opening.failures)
+        end
+    end)
+end
+
+---@return integer the number of the steps of an opening that have raised an error since the
+---module loaded, as `end_opening_after_error` says
+function mission_control_desktops.count_failed_steps()
+    return failed_step_count
+end
+
+---Stops the openings that run, so that their later steps focus, open, press, add and remove
+---nothing and their callbacks are not called, and closes Mission Control by a toggle when the
+---group of a display shows, as after a step of the desktop manager that stopped halfway.
+---When an opening has toggled Mission Control and its group has not shown yet, Mission Control
+---closes by a toggle once the group shows, as `close_once_shown` says.
+---@return boolean whether the group of a display showed at the stop
+function mission_control_desktops.stop_openings()
+    stopped_count = stopped_count + 1
+    local toggle = pending_toggle
+    pending_toggle = nil
+    if close_shown_mission_control() then
+        return true
+    end
+    if toggle then
+        close_once_shown(toggle)
     end
     return false
 end

@@ -760,6 +760,26 @@ return {
         expect.equal(world.alerts[#world.alerts], "Profile 1 has the default application numbers")
     end,
 
+    resetting_numbers_while_held_keeps_the_defaults = function()
+        local world, controller = controller_world.start_world()
+        world.hotkeys["1"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        world.advance(controller_world.AFTER_THE_MINUTE_UPDATE_SECONDS)
+        local defaults = profile_state.profile_or_default(controller.state, 1).app_numbers
+        expect.equal(#defaults > 0, true)
+        controller.state = profile_state.with_configuration_unrestored(
+            controller.state,
+            controller_world.MONITOR_CONFIGURATION_KEY
+        )
+        world.url_handlers["desktop-manager"](
+            "desktop-manager",
+            { action = "number-app", number = "7", app = "Safari" }
+        )
+        world.app_hotkeys["0"]()
+        expect.equal(profile_state.profile_or_default(controller.state, 1).app_numbers, defaults)
+        expect.equal(world.saved_json.profiles["1"].app_numbers, defaults)
+    end,
+
     control_option_0_returns_every_number_of_profile_0_to_the_default = function()
         local world, controller = controller_world.start_world()
         world.url_handlers["desktop-manager"](

@@ -17,6 +17,9 @@ local window_inventory = require("desktop_manager.macos.window_inventory")
 ---record names no desktop shown.
 local extra_desktops = {}
 
+---The failure of a removal whose refresh of the list of windows took no list.
+local NO_LIST_FAILURE = "the empty desktops were not removed, because the list of windows failed"
+
 ---@class ExtraDesktopsContext
 ---@field timing Timing
 ---@field log table an hs.logger
@@ -191,12 +194,25 @@ local function describe_last_opening(edits, removed_count, desktop_of_focus)
     return nil
 end
 
+---@param removals DesktopRemoval[]
+---@return boolean whether a removal names a desktop to remove
+local function has_space_to_remove(removals)
+    for _, removal in ipairs(removals) do
+        if #removal.space_ids > 0 then
+            return true
+        end
+    end
+    return false
+end
+
 ---Removes the desktops beyond the number of each slot that do not show and hold no window that
 ---keeps them, from the end of each screen.
 ---The removals of every screen and the press on the desktop of the screen of the focus go in one
 ---opening of Mission Control, because the press closes it.
 ---A desktop beyond the number that shows on the screen of the focus would stay in view until that
 ---press, so the desktop of the focus then shows first, in an opening of its own.
+---A refresh of the list of windows that took no list removes no desktop, with a failure when a
+---desktop would have gone.
 ---@param count_by_slot table<string, integer> the number of desktops of each slot
 ---@param desktop_of_focus ScreenDesktop|nil the recorded desktop of the screen of the focus
 ---@param context ExtraDesktopsContext
@@ -217,6 +233,13 @@ function extra_desktops.remove_extra_desktops(count_by_slot, desktop_of_focus, c
                     read_desktops.read_desktop_layout(),
                     find_occupied_space_ids(context)
                 )
+                -- Without a new list, a window of an application that the window filter does not
+                -- follow may sit on a desktop out of view that the list alone shows, so no desktop
+                -- is removed.
+                if not context.window_inventory.has_list and has_space_to_remove(removals) then
+                    removals = {}
+                    failures = concatenate_lists.concatenate(failures, { NO_LIST_FAILURE })
+                end
                 local edits, removed_count = {}, 0
                 for _, removal in ipairs(removals) do
                     if removal.staying_count > 0 then

@@ -58,6 +58,13 @@ Leave the windows and the desktops alone until then, because the desktop manager
 A profile shortcut pressed during a switch gives the alert "Desktop Manager is still switching", and the switch goes on.
 A switch that has not ended after `busy_watchdog_seconds` of `timing`, 90 seconds by default, stops with an alert, so that the next switch can start.
 The remaining steps of the stopped switch then do nothing, and Mission Control closes when it shows.
+A switch or a restore marks its monitor configuration in the state file until it ends, and the records of that configuration stay as they were while the mark holds, also through a reload of Hammerspoon.
+A switch or a restore that the watchdog stops, whose step fails with an error, or whose list of all windows fails, keeps the mark, because the windows and the desktops may sit halfway.
+The desktop manager then arranges the active profile again, after `screen_settle_seconds` and the second time after 30 seconds, and the first alert says so.
+Leave the windows alone during that wait, because the new arrangement moves them back.
+After three arrangements that did not finish, the menu bar item shows `◧ N held`, an alert names the configuration, and "Save layout of “Profile N” now and end the hold" records the windows as they are.
+A switch or a restore under the configuration that ends cleanly also ends the mark.
+A switch while the monitors settle after a change does not start, and an alert says so.
 
 The desktop manager shows, adds and removes desktops by pressing the elements of Mission Control.
 Mission Control opens in sight for about a second for each press or edit, and it may cover the message at the top of the screen while it shows.
@@ -123,7 +130,7 @@ A change back to a configuration that the profile arranges restores the record o
 A switch to a profile that leaves the configuration to macOS makes the profile active, shows the same alert, and leaves every window and every desktop where it is.
 A switch away from such a profile records nothing for it.
 A switch to a profile that arranges the configuration restores its record as usual, and a profile without a record of the configuration starts recording it.
-"Update the record now" in a configuration that the active profile leaves to macOS records nothing and shows the alert.
+"Save layout of “Profile N” now" in a configuration that the active profile leaves to macOS records nothing and shows the alert.
 A tick for the active profile under the configuration now starts its records from the windows as they are.
 The application numbers of Control-Option and the search of the windows keep working in every configuration.
 In a configuration that the active profile leaves to macOS, the numbers of the profile stay as they are, and an application that opens there gets no new default number.
@@ -158,6 +165,7 @@ The state file keeps the pause, so a reload keeps it, also after `pause_after_lo
 A rename, a number given by hand, the managed applications and the choice of the same monitor configuration work as usual.
 A switch that stops after `busy_watchdog_seconds` before it takes windows out of sight leaves the pause as it was.
 The menu bar item shows `◧ 2 paused` with a dash at profile 2, and the diagnostics give "active profile: 2, paused".
+The paused title wins over the held one.
 
 ### A profile holds the number of desktops of each screen, and a restore removes the empty desktops beyond it
 
@@ -616,8 +624,8 @@ A script title is fixed, so the titles name the profiles by number.
 | Deactivate the active profile | Command-Option-Shift-0 | `action=deactivate` |
 | Activate profile N, or deactivate it while it is active, or restore it while it is paused | Command-Option-Shift-N | `action=toggle&profile=N` |
 | Rename profile N | menu, Rename “Profile N”… while profile N is active | `action=rename&profile=N&name=Writing` |
-| Change when monitor configurations are the same | Settings…, Same monitor configuration by | `action=cycle-monitor-matching` |
-| Update the record of the active profile now, and end a pause | menu, Save layout of “Profile N” now | `action=save` |
+| Change when monitor configurations are the same, refused while a switch runs, while the monitors settle, or while the record is held | Settings…, Same monitor configuration by | `action=cycle-monitor-matching` |
+| Update the record of the active profile now, and end a pause or a hold | menu, Save layout of “Profile N” now | `action=save` |
 | Give number N to a running application | menu, Application numbers | `action=number-app&number=N&app=Firefox` |
 | Return number N to the default | menu, Application numbers | `action=release-app-number&number=N` |
 | Return every number to the default | Control-Option-0 | `action=reset-app-numbers` |
@@ -768,6 +776,8 @@ The desktop manager works around them as follows.
   A switch moves those that it acts on into view by their ids first, as [the section on switches](#a-switch-changes-only-the-windows-that-differ-from-the-record) says.
   The desktop manager runs the script at the start, once a minute and when the search or the list of Control-Option opens, in about 0.2 seconds each time.
   It also runs the script before a switch, a restore or a removal of desktops acts on the list.
+  A run that gives no answer within 20 seconds stops and counts as a run without a list, and so does an error while the list is taken.
+  When all three runs fail, the refresh keeps the windows of the last list, and a switch or a restore removes no desktop.
   A change of desktop that only shows another desktop leaves the script and the windows alone.
   After `save_delay_seconds`, the desktop manager records the desktop that each screen shows and the screen of the focus, and a change of the monitors during the wait stops the record.
   A change of desktop that adds or removes a desktop updates the whole record instead, because the windows of the later desktops change their numbers.
@@ -926,6 +936,7 @@ The rule that a minimized window keeps no desktop holds when `minimized_after` i
 The diagnostics start with the version of Hammerspoon, and give the desktop that each screen shows and the numbers of desktops that the desktop manager tracks.
 They also give the number of desktops and the desktop shown of each screen in the record of the active profile.
 The diagnostics also give whether the active profile is paused, and whether it leaves the monitor configuration to macOS.
+A held record gives the line "records of <key> held after an arrangement that did not finish".
 Each switch writes its plan and its duration to the console.
 Each opening of Mission Control also writes how long it waited for the release of the modifiers and until Mission Control showed.
 The log line of each press on a thumbnail names the window that it focused before the press and when its application became the frontmost application, or says that it focused none.

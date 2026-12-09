@@ -1,4 +1,5 @@
 local controller_world = require("tests.controller_world")
+local deep_copy = require("desktop_manager.core.deep_copy")
 local expect = require("tests.expect")
 
 return {
@@ -14,5 +15,21 @@ return {
         expect.equal(rename_error, "No such file or directory")
         expect.equal(world.log_lines[#world.log_lines], warning)
         expect.equal(controller.state.active_profile_number, nil)
+    end,
+
+    a_state_file_with_an_entry_that_is_not_a_table_starts_with_the_rest = function()
+        local recorded = controller_world.start_world()
+        recorded.hotkeys["1"]()
+        recorded.advance(controller_world.SETTLE_SECONDS)
+        recorded.advance(controller_world.AFTER_THE_MINUTE_UPDATE_SECONDS)
+        local saved = deep_copy.copy(recorded.saved_json)
+        local arrangement =
+            saved.profiles["1"].arrangements[controller_world.MONITOR_CONFIGURATION_KEY]
+        table.insert(arrangement.windows, 1, 5)
+        table.insert(arrangement.monitors, 1, 3)
+        local world, controller = controller_world.start_world(nil, saved)
+        expect.equal(world.notifications, {})
+        expect.equal(controller.state.active_profile_number, 1)
+        expect.present(controller_world.find_record(controller, 1, 42), "the record of window 42")
     end,
 }

@@ -29,14 +29,13 @@ function poll_until.wait(is_met, timeout_seconds, interval_seconds, on_done)
     end
     local checked_at = hs.timer.secondsSinceEpoch()
     local deadline = checked_at + timeout_seconds
-    local timer
-    timer = retained_timers.every(interval_seconds, function()
+    retained_timers.every(interval_seconds, function(stop_timer)
         deadline = deadline
             + math.max(0, hs.timer.secondsSinceEpoch() - checked_at - interval_seconds)
         local has_met = check_safely(is_met)
         checked_at = hs.timer.secondsSinceEpoch()
         if has_met or checked_at >= deadline then
-            retained_timers.stop(timer)
+            stop_timer()
             on_done(has_met)
         end
     end)

@@ -37,6 +37,20 @@ return {
         expect.equal(world.list_held_cycles(), {})
     end,
 
+    a_repeating_timer_that_its_callback_stopped_leaves_its_callback_free_of_it = function()
+        local world = start_world()
+        local call_count = 0
+        retained_timers.every(1, function(stop_timer)
+            call_count = call_count + 1
+            if call_count == 2 then
+                stop_timer()
+            end
+        end)
+        world.advance(5)
+        expect.equal(call_count, 2)
+        expect.equal(world.list_held_cycles(), {})
+    end,
+
     a_running_timer_is_kept_until_it_fires = function()
         local world = start_world()
         local has_fired = false

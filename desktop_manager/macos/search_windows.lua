@@ -161,8 +161,13 @@ end
 ---Closes the panel and brings the selected window to the front, which shows its desktop first.
 ---Without a selection, as when nothing matches, the panel stays.
 ---While a switch, a restore or a press runs, the panel closes with the alert of the refusal.
+---A panel that closed already brings nothing to the front, because a deferred Return or click may
+---run after an Escape or a Return before it closed the panel.
 ---@param panel SearchPanel
 local function go_to_selection(panel)
+    if not panel.is_open then
+        return
+    end
     local window_id = window_search.find_selected_window_id(panel.search)
     local window = window_id and panel.window_by_id[window_id]
     local unreached = window_id and panel.unreached_by_id[window_id]

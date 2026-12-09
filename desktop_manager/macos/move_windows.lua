@@ -88,10 +88,9 @@ function move_windows.move_all(moves, timing, on_done)
         on_done(failures)
         return
     end
-    local timer
-    timer = retained_timers.every(timing.poll_interval_seconds, function()
+    retained_timers.every(timing.poll_interval_seconds, function(stop_timer)
         if settle_moves() then
-            retained_timers.stop(timer)
+            stop_timer()
             on_done(failures)
         end
     end)

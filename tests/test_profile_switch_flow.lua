@@ -119,8 +119,8 @@ return {
         world.advance(40)
         expect.equal(controller.is_switch_or_restore_running, false)
         expect.equal(#world.timer_errors > 0, true)
-        local message = "Desktop Manager stopped a switch that did not finish within 90 seconds"
-            .. " (1 problems in the Hammerspoon console)"
+        local message = "Desktop Manager stopped arranging Profile 1 for built-in, which did not"
+            .. " finish within 90 seconds, and arranges it again"
         expect.equal(world.notifications, { message })
         local _, visible_count = controller_world.read_busy_messages(world)
         expect.equal(visible_count, 0)

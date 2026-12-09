@@ -158,6 +158,85 @@ return {
         expect.equal(world.notifications, {})
     end,
 
+    a_switch_whose_list_of_windows_failed_removes_no_desktop = function()
+        local world, controller = controller_world.start_world()
+        world.hotkeys["1"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        world.hotkeys["2"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        world.displays[1].space_ids = { 3, 14, 64, 98, 99 }
+        world.advance(controller_world.AFTER_THE_MINUTE_UPDATE_SECONDS)
+        -- Every run of the script gives no list until the switch ends.
+        world.empty_server_list_count = 100
+        world.hotkeys["1"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        world.empty_server_list_count = 0
+        expect.equal(controller.window_inventory.has_list, false)
+        expect.equal(world.displays[1].space_ids, { 3, 14, 64, 98, 99 })
+        expect.equal(world.mission_control_actions, {})
+        local removal_failure = "the empty desktops were not removed, because the list of"
+            .. " windows failed (1 problems in the Hammerspoon console)"
+        -- The arrangement after the first runs again 3 seconds later, with a list that fails too.
+        expect.equal(world.notifications, {
+            "Desktop Manager stopped arranging Profile 1 for built-in, whose list of all windows"
+                .. " failed, and arranges it again",
+            removal_failure,
+            removal_failure,
+        })
+        expect.equal(profile_state.is_configuration_unrestored(controller.state, "built-in"), true)
+    end,
+
+    a_list_that_comes_after_the_failed_list_of_a_switch_leaves_the_record_held = function()
+        local world, controller = controller_world.start_world()
+        world.displays[1].active_space_id = 14
+        world.hotkeys["1"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        world.hotkeys["2"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        world.displays[1].active_space_id = 3
+        world.displays[1].space_ids = { 3, 14, 64, 98, 99 }
+        world.advance(controller_world.AFTER_THE_MINUTE_UPDATE_SECONDS)
+        -- The three runs of the refresh of the removal give no list, and the refresh that the
+        -- opening of Mission Control starts, as the periodic one could, takes its list before the
+        -- switch ends.
+        world.empty_server_list_count = 3
+        local has_later_list = false
+        world.on_mission_control_open = function()
+            world.on_mission_control_open = nil
+            controller:refresh_window_inventory(function()
+                has_later_list = controller.window_inventory.has_list
+            end)
+        end
+        world.hotkeys["1"]()
+        world.advance(3)
+        expect.equal(controller.is_switch_or_restore_running, false)
+        expect.equal(has_later_list, true)
+        expect.equal(world.displays[1].space_ids, { 3, 14, 64, 98, 99 })
+        expect.equal(profile_state.is_configuration_unrestored(controller.state, "built-in"), true)
+        world.advance(controller_world.SETTLE_SECONDS)
+        expect.equal(world.displays[1].space_ids, { 3, 14, 64 })
+        expect.equal(profile_state.is_configuration_unrestored(controller.state, "built-in"), false)
+    end,
+
+    a_switch_whose_list_of_windows_failed_reports_no_removal_when_no_desktop_would_go = function()
+        local world, controller = controller_world.start_world()
+        world.hotkeys["1"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        world.hotkeys["2"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        world.empty_server_list_count = 100
+        world.hotkeys["1"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        world.empty_server_list_count = 0
+        expect.equal(controller.window_inventory.has_list, false)
+        expect.equal(world.notifications, {
+            "Desktop Manager stopped arranging Profile 1 for built-in, whose list of all windows"
+                .. " failed, and arranges it again",
+        })
+        world.advance(controller_world.AFTER_THE_MINUTE_UPDATE_SECONDS)
+        expect.equal(profile_state.is_configuration_unrestored(controller.state, "built-in"), false)
+    end,
+
     a_window_left_to_macos_keeps_its_desktop_beyond_the_profile_in_sight = function()
         local world, shopping = switch_with_a_window_left_to_macos(function() end)
         expect.equal(world.displays[1].space_ids, { 3, 14, 64, 99 })

@@ -191,6 +191,9 @@ local current_world = nil
 ---was.
 ---`mission_control_close_delay_seconds` is the time that the groups keep showing after a press has
 ---made its desktop active.
+---`mission_control_open_delay_seconds` is the time after which a toggle that opens Mission Control
+---shows the groups, during which `is_mission_control_opening` is true and a further toggle ends the
+---opening.
 ---`desktop_press_refusals[n]` is the message with which the press number n on a thumbnail fails.
 ---`makes_thumbnails_stale` makes each press on a thumbnail turn every thumbnail read before it into
 ---an element that refuses its actions, as an element of accessibility may go stale.
@@ -253,6 +256,10 @@ local current_world = nil
 ---`server_list_run_count` counts the runs of `list_server_windows.js`.
 ---`server_list_late_seconds`, 0 by default, is the time from the exit to the list that comes after
 ---it under `is_server_list_after_exit`.
+---`hung_server_list_count` is the number of the next runs of `list_server_windows.js` that never
+---answer, until a terminate ends them with the status of SIGTERM, and
+---`terminated_server_list_count` counts those terminates.
+---`is_server_task_creation_failing` makes `hs.task.new` raise for `list_server_windows.js`.
 ---`on_mission_control_open` is called each time a toggle opens Mission Control.
 ---`key_wait_seconds`, 0 by default, is how long before its handling each key of `press_key`,
 ---`type_keys` and `release_modifiers` was made, as `timestamp()` of the event gives it.
@@ -262,9 +269,15 @@ local current_world = nil
 ---`unmovable_window_ids` holds the windows that `hs.spaces.moveWindowToSpace` leaves where they
 ---are while it returns true, as Hammerspoon 1.1.1 does on macOS 27.
 ---`frame_refusing_window_ids` holds the windows whose frame stays when the tool sets one.
+---`frame_error_count` makes that many calls of `setFrame` raise an error, as a window that closed
+---under the call does.
 ---`swallows_timer_errors` makes an error in a timer go into `timer_errors` instead of the test, as
 ---Hammerspoon logs such an error and goes on.
 ---`desktop_read_error` makes `hs.spaces.data_managedDisplaySpaces` raise that error.
+---`desktop_read_error_count` makes that many calls of `hs.spaces.data_managedDisplaySpaces` raise
+---an error, as a read while the displays settle may fail once.
+---`space_list_error_count` makes that many calls of `hs.spaces.windowsForSpace` raise an error, as
+---Hammerspoon does when it cannot reach its own application.
 ---`bounce_delay_seconds`, nil by default, models the return to the replaced desktop that the README
 ---describes under the limits of Hammerspoon and macOS 27.0.1.
 ---When a press on a thumbnail shows a desktop whose front window belongs to an application that is
@@ -316,6 +329,9 @@ function fake_hammerspoon.install(spec)
         server_list_run_count = 0,
         empty_server_list_count = 0,
         is_server_list_after_exit = false,
+        hung_server_list_count = 0,
+        terminated_server_list_count = 0,
+        is_server_task_creation_failing = false,
         alerts = {},
         notifications = {},
         notification_titles = {},
@@ -327,6 +343,7 @@ function fake_hammerspoon.install(spec)
         move_delay_seconds = 0.1,
         unmovable_window_ids = {},
         frame_refusing_window_ids = {},
+        frame_error_count = 0,
         frames_set_out_of_view = {},
         windows_moved_by_removal = {},
         swallows_timer_errors = false,
@@ -366,6 +383,9 @@ function fake_hammerspoon.install(spec)
         ignored_desktop_press_count = 0,
         desktop_press_delay_seconds = 0,
         mission_control_close_delay_seconds = 0,
+        mission_control_open_delay_seconds = 0,
+        desktop_read_error_count = 0,
+        is_mission_control_opening = false,
         desktop_press_refusals = {},
         makes_thumbnails_stale = false,
         desktop_presses = {},
@@ -967,6 +987,10 @@ function fake_hammerspoon.install(spec)
             return screen_object_by_id[find_screen_at(window.frame).id]
         end
         function object:setFrame(rect)
+            if (world.frame_error_count or 0) > 0 then
+                world.frame_error_count = world.frame_error_count - 1
+                error("the window is no longer valid")
+            end
             record_operation("setFrame", window)
             local display = find_display_of_space(window.space_id)
             if not display or display.active_space_id ~= window.space_id then
@@ -1583,6 +1607,10 @@ function fake_hammerspoon.install(spec)
         if world.desktop_read_error then
             error(world.desktop_read_error)
         end
+        if world.desktop_read_error_count > 0 then
+            world.desktop_read_error_count = world.desktop_read_error_count - 1
+            error("macOS did not report its desktops")
+        end
         local displays = {}
         for _, display in ipairs(world.displays) do
             local spaces = {}
@@ -1844,6 +1872,10 @@ function fake_hammerspoon.install(spec)
                 return true
             end,
             windowsForSpace = function(space_id)
+                if (world.space_list_error_count or 0) > 0 then
+                    world.space_list_error_count = world.space_list_error_count - 1
+                    error("incorrect type 'nil' for argument 1 (expected userdata)")
+                end
                 local window_ids = {}
                 for _, window_id in ipairs(world.window_order) do
                     local window = world.windows[window_id]
@@ -1865,12 +1897,29 @@ function fake_hammerspoon.install(spec)
                     world.is_mission_control_open = false
                     return
                 end
-                world.is_mission_control_open = not world.is_mission_control_open
-                if world.is_mission_control_open then
+                if world.is_mission_control_opening then
+                    world.is_mission_control_opening = false
+                    return
+                end
+                local function open()
+                    world.is_mission_control_open = true
                     world.mission_control_openings = world.mission_control_openings + 1
                     if world.on_mission_control_open then
                         world.on_mission_control_open()
                     end
+                end
+                if world.is_mission_control_open then
+                    world.is_mission_control_open = false
+                elseif world.mission_control_open_delay_seconds > 0 then
+                    world.is_mission_control_opening = true
+                    new_timer(world.mission_control_open_delay_seconds, function()
+                        if world.is_mission_control_opening then
+                            world.is_mission_control_opening = false
+                            open()
+                        end
+                    end, false)
+                else
+                    open()
                 end
             end,
             ---A test calls each callback of `world.space_watchers` for a change of desktop.
@@ -1976,6 +2025,13 @@ function fake_hammerspoon.install(spec)
                 if type(stream_callback_or_arguments) == "table" then
                     stream_callback, arguments = nil, stream_callback_or_arguments
                 end
+                local script_path = arguments and arguments[3] or ""
+                if
+                    world.is_server_task_creation_failing
+                    and script_path:match("list_server_windows%.js$")
+                then
+                    error("hs.task.new could not create the task")
+                end
                 local task = {}
                 local function has_ended()
                     return task.isRunning ~= nil and not task:isRunning()
@@ -2011,7 +2067,30 @@ function fake_hammerspoon.install(spec)
                             error("the fake runs no script of osascript but two: " .. script)
                         end
                         world.server_list_run_count = world.server_list_run_count + 1
+                        local is_running = true
+                        function task:isRunning()
+                            return is_running
+                        end
+                        if world.hung_server_list_count > 0 then
+                            world.hung_server_list_count = world.hung_server_list_count - 1
+                            function task:terminate()
+                                if is_running then
+                                    is_running = false
+                                    local count = world.terminated_server_list_count
+                                    world.terminated_server_list_count = count + 1
+                                    new_timer(0, function()
+                                        callback(TERMINATED_STATUS, "", "")
+                                    end, false)
+                                end
+                                return task
+                            end
+                            return task
+                        end
+                        function task:terminate()
+                            return task
+                        end
                         new_timer(0.2, function()
+                            is_running = false
                             if world.empty_server_list_count > 0 then
                                 world.empty_server_list_count = world.empty_server_list_count - 1
                                 callback(0, "", "")

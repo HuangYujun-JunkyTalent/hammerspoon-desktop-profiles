@@ -5,6 +5,8 @@ local fake_worlds = require("tests.fake_worlds")
 local profile_state = require("desktop_manager.core.profile_state")
 
 local TWO_SCREEN_CONFIGURATION_KEY = "built-in + 1 external"
+local REFUSED_SWITCH_ALERT = "The switch to Profile 2 did not start, because the monitors are"
+    .. " settling. Switch again once they have settled."
 
 ---A world in which profile 1 is active and has recorded the built-in display.
 ---@return table world
@@ -46,6 +48,47 @@ local function read_shown_desktop_number(controller)
         "the record of profile 1"
     )
     return arrangement.monitors[1].shown_desktop_number
+end
+
+---@param controller ProfileController
+---@param key string
+---@return boolean whether the records of the monitor configuration are held
+local function is_held(controller, key)
+    return profile_state.is_configuration_unrestored(controller.state, key)
+end
+
+---Holds the records of the built-in display alone, as a switch or a restore that did not end
+---cleanly leaves them.
+---@param controller ProfileController
+local function hold_the_records(controller)
+    controller.state = profile_state.with_configuration_unrestored(
+        controller.state,
+        controller_world.MONITOR_CONFIGURATION_KEY
+    )
+end
+
+---A world in which profile 1 recorded the built-in display, and a switch to it under the built-in
+---display stops at the watchdog while the Dell monitor connects, after which the restore of the
+---two screens runs.
+---@return table world
+---@return ProfileController controller
+local function stop_a_switch_while_a_monitor_connects()
+    local world, controller = controller_world.start_world()
+    world.hotkeys["1"]()
+    world.advance(controller_world.SETTLE_SECONDS)
+    world.hotkeys["2"]()
+    world.advance(controller_world.SETTLE_SECONDS)
+    world.swallows_timer_errors = true
+    world.hotkeys["1"]()
+    world.desktop_read_error = "macOS stopped answering"
+    world.advance(5)
+    world.connect_screen(controller_world.DELL_SCREEN, { 70, 71 })
+    world.screen_watchers[1]()
+    world.advance(86)
+    world.desktop_read_error = nil
+    expect.equal(controller.is_switch_or_restore_running, false)
+    world.advance(controller_world.SETTLE_SECONDS)
+    return world, controller
 end
 
 return {
@@ -190,6 +233,27 @@ return {
         world.advance(controller_world.SETTLE_SECONDS)
         expect.equal(world.windows[news.id].is_minimized, false)
         expect.equal(world.windows[41].space_id, 2000)
+        expect.equal(world.notifications, {})
+    end,
+
+    the_unhide_of_a_restore_minimizes_no_window_that_an_earlier_switch_concealed = function()
+        local world, controller = controller_world.start_world()
+        world.hotkeys["1"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        world.hotkeys["2"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        expect.equal(world.windows[41].is_minimized, true)
+        world.unminimize_window(41)
+        world.advance(controller_world.AFTER_THE_MINUTE_UPDATE_SECONDS)
+        expect.equal(controller_world.recorded_sight(controller, 2, 41), "in sight")
+        world.hide_application("com.apple.Safari")
+        world.screens[1].frame = { x = 0, y = 25, w = 1512, h = 957 }
+        world.screen_watchers[1]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        expect.equal(world.applications["com.apple.Safari"].is_hidden, false)
+        expect.equal(world.windows[41].is_minimized, false)
+        world.advance(controller_world.AFTER_THE_MINUTE_UPDATE_SECONDS)
+        expect.equal(controller_world.recorded_sight(controller, 2, 41), "in sight")
         expect.equal(world.notifications, {})
     end,
 
@@ -464,6 +528,18 @@ return {
         expect.equal(count_window_reads(world), window_reads_before)
     end,
 
+    a_change_of_desktop_while_the_record_is_held_records_no_shown_desktop = function()
+        local world, controller = start_world_with_a_record()
+        controller.state = profile_state.with_configuration_unrestored(
+            controller.state,
+            controller_world.MONITOR_CONFIGURATION_KEY
+        )
+        world.displays[1].active_space_id = 14
+        report_change_of_desktop(world)
+        world.advance(3)
+        expect.equal(read_shown_desktop_number(controller), 1)
+    end,
+
     a_change_of_the_monitors_right_after_a_change_of_desktop_stops_its_record = function()
         local world, controller = controller_world.start_two_screen_world(
             { 3, 14, 64 },
@@ -507,5 +583,198 @@ return {
         expect.equal(controller.desktops_timer, nil)
         world.advance(3)
         expect.equal(read_shown_desktop_number(controller), 2)
+    end,
+
+    the_hold_names_the_configuration_of_the_stopped_work = function()
+        local world, controller = stop_a_switch_while_a_monitor_connects()
+        expect.equal(
+            world.notifications[1],
+            "Desktop Manager stopped arranging Profile 1 for built-in, which did not finish"
+                .. " within 90 seconds, and arranges it again"
+        )
+        expect.equal(is_held(controller, controller_world.MONITOR_CONFIGURATION_KEY), true)
+    end,
+
+    a_clean_restore_under_another_configuration_keeps_the_hold_of_the_first = function()
+        local world, controller = stop_a_switch_while_a_monitor_connects()
+        expect.equal(controller.is_switch_or_restore_running, false)
+        expect.equal(controller.state.unrestored_configuration_keys, { "built-in" })
+        world.disconnect_screen(controller_world.DELL_SCREEN.uuid)
+        world.screen_watchers[1]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        expect.equal(controller.state.unrestored_configuration_keys, {})
+    end,
+
+    a_press_while_held_or_while_monitors_settle_records_no_shown_desktop = function()
+        local world, controller = start_world_with_a_record()
+        hold_the_records(controller)
+        world.app_hotkeys["2"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        expect.equal(world.displays[1].active_space_id, 14)
+        expect.equal(read_shown_desktop_number(controller), 1)
+        controller:save_arrangement_now()
+        expect.equal(read_shown_desktop_number(controller), 2)
+        world.app_hotkeys["1"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        expect.equal(world.displays[1].active_space_id, 3)
+        expect.equal(read_shown_desktop_number(controller), 1)
+        world.screens[1].frame = { x = 0, y = 25, w = 1512, h = 957 }
+        world.screen_watchers[1]()
+        world.app_hotkeys["2"]()
+        expect.equal(controller.is_press_running, true)
+        world.advance(controller_world.SETTLE_SECONDS)
+        expect.equal(read_shown_desktop_number(controller), 1)
+        expect.equal(world.displays[1].active_space_id, 3)
+    end,
+
+    an_error_in_the_settle_timer_holds_and_retries = function()
+        local world, controller = start_world_with_a_record()
+        world.swallows_timer_errors = true
+        world.screens[1].frame = { x = 0, y = 25, w = 1512, h = 957 }
+        world.screen_watchers[1]()
+        world.desktop_read_error = "macOS stopped answering"
+        world.advance(3.1)
+        world.desktop_read_error = nil
+        expect.equal(controller.screen_timer, nil)
+        expect.equal(controller.are_saves_suspended, false)
+        expect.equal(is_held(controller, controller_world.MONITOR_CONFIGURATION_KEY), true)
+        local _, visible_count = controller_world.read_busy_messages(world)
+        expect.equal(visible_count, 0)
+        expect.equal(
+            world.notifications[1],
+            "Desktop Manager stopped arranging Profile 1 for built-in, whose wait for the monitors"
+                .. " failed with an error, and arranges it again"
+        )
+        world.advance(controller_world.SETTLE_SECONDS)
+        expect.equal(is_held(controller, controller_world.MONITOR_CONFIGURATION_KEY), false)
+        controller_world.expect_frame_near(
+            world.windows[42].frame,
+            { x = 756, y = 25, w = 756, h = 957 }
+        )
+    end,
+
+    moved_desktops_while_held_leave_the_kept_counts = function()
+        local world, controller = start_world_with_a_record()
+        local counts_before = deep_copy.copy(controller.state.desktop_counts)
+        expect.equal(counts_before.kept, { ["built-in"] = 3 })
+        hold_the_records(controller)
+        table.insert(world.displays[1].space_ids, 98)
+        table.insert(world.displays[1].space_ids, 99)
+        world.advance(controller_world.AFTER_THE_MINUTE_UPDATE_SECONDS)
+        expect.equal(controller.state.desktop_counts, counts_before)
+        report_change_of_desktop(world)
+        world.advance(controller_world.SETTLE_SECONDS)
+        expect.equal(controller.state.desktop_counts, counts_before)
+    end,
+
+    a_failed_list_removes_no_desktop_and_keeps_the_hold = function()
+        local world, controller = start_world_with_a_record()
+        world.empty_server_list_count = 100
+        table.insert(world.displays[1].space_ids, 98)
+        world.screens[1].frame = { x = 0, y = 25, w = 1512, h = 957 }
+        world.screen_watchers[1]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        world.empty_server_list_count = 0
+        expect.equal(world.displays[1].space_ids, { 3, 14, 64, 98 })
+        expect.equal(is_held(controller, controller_world.MONITOR_CONFIGURATION_KEY), true)
+        expect.equal(
+            world.notifications[1],
+            "Desktop Manager stopped arranging Profile 1 for built-in, whose list of all windows"
+                .. " failed, and arranges it again"
+        )
+        world.advance(controller_world.AFTER_THE_MINUTE_UPDATE_SECONDS)
+        expect.equal(world.displays[1].space_ids, { 3, 14, 64 })
+        expect.equal(is_held(controller, controller_world.MONITOR_CONFIGURATION_KEY), false)
+    end,
+
+    a_switch_whose_capture_finds_lagging_screens_does_not_start = function()
+        local world, controller = controller_world.start_two_screen_world(
+            { 3, 14, 64 },
+            { 7, 8, 9, 10 }
+        )
+        world.hotkeys["1"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        world.advance(controller_world.AFTER_THE_MINUTE_UPDATE_SECONDS)
+        world.disconnect_screen(controller_world.DELL_SCREEN.uuid, true)
+        world.hotkeys["2"]()
+        expect.equal(controller.is_switch_or_restore_running, false)
+        expect.equal(controller.state.active_profile_number, 1)
+        expect.equal(controller.screen_timer ~= nil, true)
+        expect.equal(
+            controller.busy_message_text,
+            "Monitors changed, waiting for macOS… please wait"
+        )
+        expect.equal(world.alerts[#world.alerts], REFUSED_SWITCH_ALERT)
+        world.report_screens()
+        world.screen_watchers[1]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        expect.equal(controller.state.active_profile_number, 1)
+        expect.equal(controller.are_saves_suspended, false)
+    end,
+
+    a_switch_while_lagging_screens_wait_already_does_not_start = function()
+        local world, controller = controller_world.start_two_screen_world(
+            { 3, 14, 64 },
+            { 7, 8, 9, 10 }
+        )
+        world.hotkeys["1"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        world.advance(controller_world.AFTER_THE_MINUTE_UPDATE_SECONDS)
+        local configuration_key = controller:read_monitor_configuration().key
+        world.disconnect_screen(controller_world.DELL_SCREEN.uuid, true)
+        -- The periodic update finds the screens lagging and starts the wait for them.
+        world.advance(controller_world.AFTER_THE_MINUTE_UPDATE_SECONDS)
+        expect.equal(controller.screen_timer ~= nil, true)
+        world.hotkeys["2"]()
+        expect.equal(controller.is_switch_or_restore_running, false)
+        expect.equal(controller.state.active_profile_number, 1)
+        expect.equal(world.alerts[#world.alerts], REFUSED_SWITCH_ALERT)
+        expect.equal(
+            profile_state.is_configuration_unrestored(controller.state, configuration_key),
+            false
+        )
+        world.report_screens()
+        world.screen_watchers[1]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        expect.equal(controller.state.active_profile_number, 1)
+        expect.equal(controller.are_saves_suspended, false)
+    end,
+
+    cycling_monitor_matching_is_refused_while_busy_or_held = function()
+        local world, controller = start_world_with_a_record()
+        local matching = controller.state.monitor_matching
+        local function cycle()
+            world.url_handlers["desktop-manager"](
+                "desktop-manager",
+                { action = "cycle-monitor-matching" }
+            )
+        end
+        world.hotkeys["2"]()
+        world.hotkeys["1"]()
+        expect.equal(controller.is_switch_or_restore_running, true)
+        cycle()
+        expect.equal(world.alerts[#world.alerts], "Desktop Manager is still switching")
+        expect.equal(controller.state.monitor_matching, matching)
+        world.advance(controller_world.SETTLE_SECONDS)
+        world.screens[1].frame = { x = 0, y = 25, w = 1512, h = 957 }
+        world.screen_watchers[1]()
+        cycle()
+        expect.equal(
+            world.alerts[#world.alerts],
+            "Monitors changed, waiting for macOS… please wait"
+        )
+        expect.equal(controller.state.monitor_matching, matching)
+        world.advance(controller_world.SETTLE_SECONDS)
+        hold_the_records(controller)
+        cycle()
+        expect.equal(
+            world.alerts[#world.alerts],
+            "The record of built-in is held, so the monitor matching stays until Save layout of"
+                .. " “Profile 1” now and end the hold"
+        )
+        expect.equal(controller.state.monitor_matching, matching)
+        controller:save_arrangement_now()
+        cycle()
+        expect.equal(controller.state.monitor_matching ~= matching, true)
     end,
 }

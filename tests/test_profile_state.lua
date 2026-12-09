@@ -623,4 +623,70 @@ return {
         expected["pro.betterdisplay.BetterDisplay"] = nil
         expect.equal(profile_state.list_named_bundle_ids(state), expected)
     end,
+
+    the_unrestored_configurations_are_marked_once_released_alone_and_survive_the_file = function()
+        local state = profile_state.new_state(monitor_matching.BY_COUNT)
+        expect.equal(state.unrestored_configuration_keys, {})
+        local marked = profile_state.with_configuration_unrestored(state, "built-in")
+        marked = profile_state.with_configuration_unrestored(marked, "built-in + 1 external")
+        marked = profile_state.with_configuration_unrestored(marked, "built-in")
+        expect.equal(marked.unrestored_configuration_keys, { "built-in", "built-in + 1 external" })
+        expect.equal(state.unrestored_configuration_keys, {})
+        expect.equal(profile_state.is_configuration_unrestored(marked, "built-in"), true)
+        expect.equal(profile_state.decode(marked), marked)
+        local released = profile_state.with_configuration_restored(marked, "built-in")
+        expect.equal(released.unrestored_configuration_keys, { "built-in + 1 external" })
+        expect.equal(profile_state.is_configuration_unrestored(released, "built-in"), false)
+        local raw = profile_state.new_state(monitor_matching.BY_COUNT) --[[@as table]]
+        raw.unrestored_configuration_keys = { "built-in", 3, { "external" }, "built-in" }
+        local decoded = expect.present(profile_state.decode(raw), "the decoded state")
+        expect.equal(decoded.unrestored_configuration_keys, { "built-in" })
+        raw.unrestored_configuration_keys = nil
+        local older = expect.present(profile_state.decode(raw), "the decoded older state")
+        expect.equal(older.unrestored_configuration_keys, {})
+    end,
+
+    the_pending_wait_for_the_monitors_survives_the_file = function()
+        local state = profile_state.new_state(monitor_matching.BY_COUNT)
+        expect.equal(state.is_screen_wait_pending, false)
+        local waiting = profile_state.with_screen_wait_pending(state, true)
+        expect.equal(waiting.is_screen_wait_pending, true)
+        expect.equal(state.is_screen_wait_pending, false)
+        expect.equal(profile_state.decode(waiting), waiting)
+        expect.equal(
+            profile_state.with_screen_wait_pending(waiting, false).is_screen_wait_pending,
+            false
+        )
+        local raw = profile_state.new_state(monitor_matching.BY_COUNT) --[[@as table]]
+        raw.is_screen_wait_pending = "yes"
+        local decoded = expect.present(profile_state.decode(raw), "the decoded state")
+        expect.equal(decoded.is_screen_wait_pending, false)
+    end,
+
+    decode_drops_an_entry_of_a_list_that_is_not_a_table = function()
+        local raw = profile_state.new_state(monitor_matching.BY_COUNT) --[[@as table]]
+        local arrangement = {
+            monitor_configuration_key = "built-in",
+            monitors = { 3, ARRANGEMENT.monitors[1] },
+            windows = { 5, ARRANGEMENT.windows[1] },
+        }
+        raw.profiles["1"] = {
+            number = 1,
+            name = "Writing",
+            arrangements = { ["built-in"] = arrangement },
+            app_numbers = {
+                "Safari",
+                { number = 2, bundle_id = "com.apple.Safari", app_name = "Safari" },
+            },
+            unmanaged_configuration_keys = {},
+        }
+        local decoded = expect.present(profile_state.decode(raw), "the decoded state")
+        local decoded_arrangement = expect.present(
+            profile_state.find_arrangement(decoded, 1, "built-in"),
+            "the decoded arrangement"
+        )
+        expect.equal(decoded_arrangement.monitors, ARRANGEMENT.monitors)
+        expect.equal(decoded_arrangement.windows, ARRANGEMENT.windows)
+        expect.equal(#profile_state.profile_or_default(decoded, 1).app_numbers, 1)
+    end,
 }

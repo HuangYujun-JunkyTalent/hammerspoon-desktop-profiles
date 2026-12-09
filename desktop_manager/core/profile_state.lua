@@ -39,6 +39,12 @@ local profile_state = {}
 ---colors chose, by the names of highlight_colors, over the setting `search_highlight_colors`
 ---@field setting_overrides table<string, any> the settings that the window "Settings…" chose, by
 ---their names, over the values of `default_settings.lua`
+---@field unrestored_configuration_keys string[] the monitor configurations under which a switch or
+---a restore started and has not ended cleanly, whose records stay as they were, because the
+---windows and the desktops may sit halfway, in sorted order
+---@field is_screen_wait_pending boolean whether the desktop manager waits for the monitors to
+---settle after a change, before the restore of the active profile, so that a start of Hammerspoon
+---during the wait waits again and restores, instead of recording the windows where macOS moved them
 
 ---Version 2 records the shown desktop of each screen and the screen of the focus, where version 1
 ---recorded the desktop in front, and records the number of desktops that each screen had.
@@ -107,6 +113,8 @@ function profile_state.new_state(matching)
         desktop_counts = desktop_counts.new(),
         highlight_colors = {},
         setting_overrides = {},
+        unrestored_configuration_keys = {},
+        is_screen_wait_pending = false,
     }
 end
 
@@ -322,6 +330,52 @@ end
 ---@return State
 function profile_state.with_setting_overrides(state, overrides)
     return with_field(state, "setting_overrides", overrides)
+end
+
+---@param state State
+---@param is_pending boolean
+---@return State a copy of the state in which the wait for the monitors to settle is pending or not
+function profile_state.with_screen_wait_pending(state, is_pending)
+    return with_field(state, "is_screen_wait_pending", is_pending)
+end
+
+---@param state State
+---@param monitor_configuration_key string
+---@return boolean whether a switch or a restore under the configuration started and has not ended
+---cleanly, so that the records of the configuration stay as they were
+function profile_state.is_configuration_unrestored(state, monitor_configuration_key)
+    for _, key in ipairs(state.unrestored_configuration_keys) do
+        if key == monitor_configuration_key then
+            return true
+        end
+    end
+    return false
+end
+
+---@param state State
+---@param monitor_configuration_key string
+---@return State a copy of the state in which the configuration is unrestored, once
+function profile_state.with_configuration_unrestored(state, monitor_configuration_key)
+    if profile_state.is_configuration_unrestored(state, monitor_configuration_key) then
+        return state
+    end
+    local keys = deep_copy.copy(state.unrestored_configuration_keys)
+    table.insert(keys, monitor_configuration_key)
+    table.sort(keys)
+    return with_field(state, "unrestored_configuration_keys", keys)
+end
+
+---@param state State
+---@param monitor_configuration_key string
+---@return State a copy of the state in which the configuration is no longer unrestored
+function profile_state.with_configuration_restored(state, monitor_configuration_key)
+    local keys = {}
+    for _, key in ipairs(state.unrestored_configuration_keys) do
+        if key ~= monitor_configuration_key then
+            table.insert(keys, key)
+        end
+    end
+    return with_field(state, "unrestored_configuration_keys", keys)
 end
 
 ---@param state State
@@ -541,7 +595,7 @@ end
 local function decode_window_records(raw_records)
     local records = {}
     for _, raw in ipairs(type(raw_records) == "table" and raw_records or {}) do
-        if type(raw.bundle_id) == "string" then
+        if type(raw) == "table" and type(raw.bundle_id) == "string" then
             table.insert(records, {
                 window_id = to_integer(raw.window_id),
                 bundle_id = raw.bundle_id,
@@ -618,8 +672,8 @@ local function decode_arrangement(raw, format_version, kept_counts)
     end
     local monitors = {}
     for _, raw_monitor in ipairs(type(raw.monitors) == "table" and raw.monitors or {}) do
-        local desktop_count = to_integer(raw_monitor.desktop_count)
-        if type(raw_monitor.slot_key) == "string" and desktop_count then
+        local desktop_count = type(raw_monitor) == "table" and to_integer(raw_monitor.desktop_count)
+        if desktop_count and type(raw_monitor.slot_key) == "string" then
             table.insert(monitors, {
                 slot_key = raw_monitor.slot_key,
                 desktop_count = desktop_count,
@@ -644,7 +698,7 @@ end
 local function decode_app_numbers(raw_entries)
     local entries = {}
     for _, raw in ipairs(type(raw_entries) == "table" and raw_entries or {}) do
-        local number = to_integer(raw.number)
+        local number = type(raw) == "table" and to_integer(raw.number)
         if number and type(raw.bundle_id) == "string" then
             table.insert(entries, {
                 number = number,
@@ -731,7 +785,8 @@ local function decode_desktop_counts(raw)
     return counts
 end
 
----Reads a state decoded from JSON, and drops the parts that do not have the expected shape.
+---Reads a state decoded from JSON, and drops the parts that do not have the expected shape, also
+---an entry of a list that is not a table.
 ---A state of format version 1 is migrated, as `migrate_first_version` says.
 ---@param raw any
 ---@return State|nil state
@@ -778,6 +833,9 @@ function profile_state.decode(raw)
     state.app_pool = app_pool.decode(raw.app_pool, raw.managed_applications)
     state.highlight_colors = highlight_colors.decode(raw.highlight_colors)
     state.setting_overrides = live_settings.decode(raw.setting_overrides)
+    state.unrestored_configuration_keys =
+        decode_configuration_keys(raw.unrestored_configuration_keys)
+    state.is_screen_wait_pending = raw.is_screen_wait_pending == true
     return state, nil
 end
 

@@ -56,6 +56,38 @@ return {
         expect.equal(world.focused_window_id, news.id)
     end,
 
+    escape_and_then_return_before_the_panel_closes_brings_nothing_to_the_front = function()
+        local world = controller_world.start_world()
+        world.hotkeys["1"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        local focused_before = world.focused_window_id
+        local openings_before = world.mission_control_openings
+        world.hotkey_by_shortcut[controller_world.SEARCH_SHORTCUT]()
+        world.press_escape()
+        world.press_key("return")
+        world.advance(controller_world.SETTLE_SECONDS)
+        expect.equal(world.read_search_panel(), nil)
+        expect.equal(world.focused_window_id, focused_before)
+        expect.equal(world.mission_control_openings, openings_before)
+        expect.equal(world.notifications, {})
+    end,
+
+    return_twice_before_the_panel_closes_brings_the_window_once = function()
+        local world = controller_world.start_world()
+        world.hotkeys["1"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        world.window_operations = {}
+        world.hotkey_by_shortcut[controller_world.SEARCH_SHORTCUT]()
+        world.type_keys("inbox")
+        world.press_key("return")
+        world.press_key("return")
+        world.advance(controller_world.SETTLE_SECONDS)
+        expect.equal(world.read_search_panel(), nil)
+        expect.equal(world.focused_window_id, 41)
+        expect.equal(list_focus_operations(world), { "focus 41" })
+        expect.equal(world.notifications, {})
+    end,
+
     hovering_over_an_application_shows_its_windows_and_a_click_on_one_reaches_it = function()
         local world = controller_world.start_world()
         world.hotkeys["1"]()

@@ -57,6 +57,7 @@ return {
         expect.equal(world.windows[41].space_id, 14)
         expect.equal(world.windows[42].space_id, 64)
         expect.equal(seconds < 0.5, true)
+        expect.equal(world.list_held_cycles(), {})
     end,
 
     a_window_that_stays_is_reported_and_the_others_move = function()

@@ -15,7 +15,8 @@ local function set_aside(path)
 end
 
 ---Reads the saved state, or starts a new one when the file is missing.
----An unreadable file is moved aside, so that the next write does not destroy it.
+---An unreadable file, also one whose decode raises, is moved aside, so that the next write does
+---not destroy it.
 ---When the move fails, the warning says so, and the next write replaces the file.
 ---@param path string
 ---@param initial_monitor_matching string
@@ -25,7 +26,12 @@ function state_file.read(path, initial_monitor_matching)
     if not hs.fs.attributes(path) then
         return profile_state.new_state(initial_monitor_matching), nil
     end
-    local state, error_message = profile_state.decode(hs.json.read(path))
+    -- A decode that raises counts as an unreadable file, so that a malformed file never stops the
+    -- start of the desktop manager.
+    local is_decoded, state, error_message = pcall(profile_state.decode, hs.json.read(path))
+    if not is_decoded then
+        state, error_message = nil, "the saved state could not be read: " .. tostring(state)
+    end
     if state then
         return state, nil
     end

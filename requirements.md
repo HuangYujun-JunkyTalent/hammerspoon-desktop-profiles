@@ -84,6 +84,7 @@ The options of behaviour, such as what a switch does for a recorded window that 
 
 Each profile manages the desktops and windows on all monitor setups that have been seen.
 When monitor configurations change to a remembered configuration, the tool restores the remembered desktop and window configuration.
+A switch or a restore that does not finish never becomes the record of its monitor configuration, through a reload as well, and the desktop manager arranges it again at most twice.
 
 When monitor configurations change to a new configuration, the tool keeps the current profile active, but let OS automatically manage the desktops and windows.
 An alert then says that the configuration is new to the profile.

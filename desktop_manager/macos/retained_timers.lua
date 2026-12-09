@@ -25,11 +25,22 @@ function retained_timers.after(seconds, callback)
     return timer
 end
 
+---Calls `callback` every `seconds`, with a function that stops the timer.
+---The callback stops its timer through that function, which reaches the timer through a weak
+---reference, so that a stopped timer can be collected, which a callback that held its own timer
+---would prevent.
 ---@param seconds number
----@param callback fun()
+---@param callback fun(stop_timer: fun())
 ---@return table timer an hs.timer
 function retained_timers.every(seconds, callback)
-    local timer = hs.timer.doEvery(seconds, callback)
+    local holder = setmetatable({}, WEAK_VALUES)
+    local function stop_timer()
+        retained_timers.stop(holder.timer)
+    end
+    local timer = hs.timer.doEvery(seconds, function()
+        callback(stop_timer)
+    end)
+    holder.timer = timer
     running[timer] = true
     return timer
 end

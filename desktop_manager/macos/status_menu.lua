@@ -22,6 +22,8 @@ local LID_SLEEP_TITLE = "Sleep when the lid closes with an external monitor"
 ---@field open_shortcut_window fun()
 ---@field open_settings_window fun()
 ---@field toggle_lid_sleep fun()
+---@field read_held_configuration_key fun(): string|nil the monitor configuration now while its
+---records are held after a switch or a restore that did not end cleanly
 
 ---The numbers of the active profile, or of profile 0 while no profile is active, each with a
 ---submenu that gives it to the application that was in front when the menu opened, or returns it to
@@ -111,6 +113,24 @@ end
 
 local SEPARATOR = { title = "-" }
 
+---The title of the item that saves the layout of the active profile now, which also ends its pause,
+---or else the hold of the records of the monitor configuration now.
+---@param state State
+---@param held_configuration_key string|nil the monitor configuration now while its records are held
+---@return string
+function status_menu.describe_save_title(state, held_configuration_key)
+    local number = state.active_profile_number
+    local name = number and profile_state.profile_or_default(state, number).name
+    if not name then
+        return held_configuration_key and "Save layout now and end the hold" or "Save layout now"
+    elseif state.is_active_profile_paused then
+        return string.format("Save layout of “%s” and end the pause", name)
+    elseif held_configuration_key then
+        return string.format("Save layout of “%s” now and end the hold", name)
+    end
+    return string.format("Save layout of “%s” now", name)
+end
+
 ---The items that act on the active profile, each naming it, such as "Deactivate “Writing”", and
 ---dimmed while no profile is active, apart from the save, which also updates profile 0.
 ---@param state State
@@ -120,12 +140,7 @@ local SEPARATOR = { title = "-" }
 local function build_active_profile_items(state, settings, actions)
     local number = state.active_profile_number
     local name = number and profile_state.profile_or_default(state, number).name
-    local save_title = "Save layout now"
-    if name and state.is_active_profile_paused then
-        save_title = string.format("Save layout of “%s” and end the pause", name)
-    elseif name then
-        save_title = string.format("Save layout of “%s” now", name)
-    end
+    local save_title = status_menu.describe_save_title(state, actions.read_held_configuration_key())
     return {
         {
             title = name and string.format("Deactivate “%s”", name) or "Deactivate profile",
@@ -186,6 +201,9 @@ local function build_items(state, settings, actions)
     return items
 end
 
+---The title shows the number of the active profile, followed by "paused" while it is paused, or
+---else by "held" while the records of the monitor configuration now are held, which it also shows
+---while no profile is active.
 ---@param menubar table an hs.menubar
 ---@param read_state fun(): State the state when the menu opens
 ---@param settings Settings
@@ -194,14 +212,36 @@ function status_menu.show(menubar, read_state, settings, actions)
     local state = read_state()
     local number = state.active_profile_number
     local name = number and profile_state.profile_or_default(state, number).name
+    local held_configuration_key = actions.read_held_configuration_key()
     if number and state.is_active_profile_paused then
         menubar:setTitle(string.format("%s %d paused", MENU_BAR_SYMBOL, number))
         menubar:setTooltip(
             string.format("%s is paused, and activating it restores its layout", name)
         )
+    elseif number and held_configuration_key then
+        menubar:setTitle(string.format("%s %d held", MENU_BAR_SYMBOL, number))
+        menubar:setTooltip(
+            string.format(
+                "%s keeps the record of %s as it was, because an arrangement did not finish,"
+                    .. " and “%s” records the windows as they are",
+                name,
+                held_configuration_key,
+                status_menu.describe_save_title(state, held_configuration_key)
+            )
+        )
     elseif number then
         menubar:setTitle(string.format("%s %d", MENU_BAR_SYMBOL, number))
         menubar:setTooltip(name)
+    elseif held_configuration_key then
+        menubar:setTitle(MENU_BAR_SYMBOL .. " held")
+        menubar:setTooltip(
+            string.format(
+                "No desktop profile is active, and the record of %s stays as it was, because an"
+                    .. " arrangement did not finish, and “%s” records the windows as they are",
+                held_configuration_key,
+                status_menu.describe_save_title(state, held_configuration_key)
+            )
+        )
     else
         menubar:setTitle(MENU_BAR_SYMBOL)
         menubar:setTooltip("No desktop profile is active")

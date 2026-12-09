@@ -1,17 +1,24 @@
 local controller_world = require("tests.controller_world")
 local expect = require("tests.expect")
+local profile_state = require("desktop_manager.core.profile_state")
 
----Has the screen connect or disconnect right after the controller reads the monitor
+---Has the screen connect or disconnect right after the diagnostics read the monitor
 ---configuration, as a monitor may between that read and the read of the screens.
+---The menu, which reads the configuration as it opens, reads it before the change.
 ---@param controller ProfileController
 ---@param change_screens fun()
 local function change_screens_after_the_read_of_the_configuration(controller, change_screens)
+    local print_diagnostics = controller.print_diagnostics
     local read_monitor_configuration = controller.read_monitor_configuration
-    controller.read_monitor_configuration = function(self)
-        local configuration = read_monitor_configuration(self)
-        controller.read_monitor_configuration = read_monitor_configuration
-        change_screens()
-        return configuration
+    controller.print_diagnostics = function(self)
+        controller.print_diagnostics = print_diagnostics
+        controller.read_monitor_configuration = function(reader)
+            local configuration = read_monitor_configuration(reader)
+            controller.read_monitor_configuration = read_monitor_configuration
+            change_screens()
+            return configuration
+        end
+        print_diagnostics(self)
     end
 end
 
@@ -100,5 +107,23 @@ return {
             "  slot external 1 of screen DELL-UUID: the screen disconnected after the monitor"
                 .. " configuration was read",
         })
+    end,
+
+    the_diagnostics_name_the_held_records = function()
+        local world, controller = controller_world.start_world()
+        world.hotkeys["1"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        controller.state = profile_state.with_configuration_unrestored(
+            controller.state,
+            controller_world.MONITOR_CONFIGURATION_KEY
+        )
+        local lines = {}
+        for _, line in ipairs(controller_world.print_diagnostics(world)) do
+            lines[line] = true
+        end
+        expect.equal(
+            lines["records of built-in held after an arrangement that did not finish"],
+            true
+        )
     end,
 }

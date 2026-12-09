@@ -42,6 +42,25 @@ local function wait_through_block(true_after, block_seconds)
 end
 
 return {
+    a_wait_that_needs_later_checks_leaves_its_timer_free_once_it_ends = function()
+        local world = start_world()
+        local check_count, result = 0, nil
+        poll_until.wait(
+            function()
+                check_count = check_count + 1
+                return check_count >= 3
+            end,
+            1,
+            0.2,
+            function(is_met)
+                result = is_met
+            end
+        )
+        world.advance(2)
+        expect.equal(result, true)
+        expect.equal(world.list_held_cycles(), {})
+    end,
+
     a_wait_without_a_block_ends_at_its_timeout = function()
         local result, seconds = wait_through_block(5, 0)
         expect.equal(result, false)

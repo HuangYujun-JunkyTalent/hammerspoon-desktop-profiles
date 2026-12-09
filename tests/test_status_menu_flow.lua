@@ -1,5 +1,6 @@
 local controller_world = require("tests.controller_world")
 local expect = require("tests.expect")
+local profile_state = require("desktop_manager.core.profile_state")
 
 ---@param world table
 ---@return string[] the titles of the menu bar item after the profiles, with "-" for a separator
@@ -54,6 +55,29 @@ return {
         expect.equal(
             controller_world.find_menu_item(world, "Trace focus and desktops to a log").state,
             "off"
+        )
+    end,
+
+    a_held_record_marks_the_title_and_the_save_item = function()
+        local world, controller = controller_world.start_world()
+        world.hotkeys["1"]()
+        world.advance(controller_world.SETTLE_SECONDS)
+        controller.state = profile_state.with_configuration_unrestored(
+            controller.state,
+            controller_world.MONITOR_CONFIGURATION_KEY
+        )
+        controller:refresh_menu()
+        expect.equal(world.menubar_title, "◧ 1 held")
+        expect.equal(
+            read_titles_after_profiles(world)[4],
+            "Save layout of “Profile 1” now and end the hold"
+        )
+        controller.state = profile_state.with_active_profile_paused(controller.state)
+        controller:refresh_menu()
+        expect.equal(world.menubar_title, "◧ 1 paused")
+        expect.equal(
+            read_titles_after_profiles(world)[4],
+            "Save layout of “Profile 1” and end the pause"
         )
     end,
 }

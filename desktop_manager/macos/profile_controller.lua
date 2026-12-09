@@ -59,6 +59,13 @@ local NOTIFICATION_TITLE = "Desktop Manager"
 local FAILURE_ALERT_SECONDS = 8
 local STILL_SWITCHING_MESSAGE = "Desktop Manager is still switching"
 local MONITORS_CHANGED_MESSAGE = "Monitors changed, waiting for macOS… please wait"
+---The arrangements of the active profile that start by themselves after a switch or a restore that
+---did not end cleanly, before the records of its monitor configuration stay held until the user
+---saves them.
+local MAX_AUTOMATIC_RESTORES = 2
+---The wait before the second of those arrangements, longer than the first, `screen_settle_seconds`,
+---so that macOS that answers slowly has time to recover.
+local LATER_RETRY_SECONDS = 30
 
 ---Owns the state, the hotkeys, the URL event, the menu bar item and the watchers.
 ---`is_switch_or_restore_running` is true while a switch or a restore moves windows, and then no
@@ -90,12 +97,26 @@ local MONITORS_CHANGED_MESSAGE = "Monitors changed, waiting for macOS… please 
 ---manager runs
 ---@field shortcut_window ShortcutWindow|nil the window that changes the shortcuts of every tool
 ---@field are_saves_suspended boolean
+---@field work_configuration_key string|nil the monitor configuration of the switch or the restore
+---that runs, which the state file marks as unrestored until the work ends cleanly
+---@field work_profile_number integer|nil the profile that the switch or the restore that runs
+---arranges, which the alert of a work that did not end cleanly names
+---@field work_failed_refresh_mark integer the `failed_refresh_count` of the window inventory when
+---the switch or the restore that runs started, which a refresh that ends without a list changes
+---@field work_failed_step_mark integer the number of the steps in Mission Control that had raised
+---when the switch or the restore that runs started, as
+---`mission_control_desktops.count_failed_steps` says
+---@field unfinished_count integer the switches and the restores in a row that did not end cleanly,
+---which a clean end and a save of the layout set back to 0
+---@field recovery_timer table|nil the wait until the active profile is arranged again after a
+---switch or a restore that did not end cleanly
 ---@field save_timer table|nil
 ---@field desktops_timer table|nil the wait after a change of desktop until its record
 ---@field screen_timer table|nil
 ---@field screen_signature string the screens that the last arrangement was restored for
----@field window_ids_out_of_sight table<integer, boolean> the windows that the last switch took out
----of sight
+---@field window_ids_out_of_sight table<integer, boolean> the windows that the switch that runs
+---took out of sight, empty outside a switch, so that an unhide during a restore after a change of
+---monitors takes no window out of sight
 ---@field app_number_list AppNumberList the list of numbered applications
 ---@field search_panel SearchPanel|nil the panel of the search of the windows while it shows
 ---@field window_inventory WindowInventory the windows that accessibility does not reach
@@ -188,6 +209,9 @@ function ProfileController:refresh_menu()
         end,
         release_app_number = function(app_number)
             self:release_app_number(app_number)
+        end,
+        read_held_configuration_key = function()
+            return self:read_shown_hold()
         end,
     })
 end
@@ -307,6 +331,8 @@ end
 ---windows and the desktops are on their way, and the end of that work schedules a save.
 ---Nothing is recorded while the active profile is paused or leaves the monitor configuration to
 ---macOS either, or while the screens of Hammerspoon lag behind the displays of macOS.
+---Nothing is recorded either while the records of the monitor configuration are held, as
+---`is_record_held` says.
 function ProfileController:capture_active_arrangement()
     if self.is_switch_or_restore_running or self.are_saves_suspended then
         return
@@ -315,6 +341,9 @@ function ProfileController:capture_active_arrangement()
         return
     end
     local configuration = self:read_monitor_configuration()
+    if self:is_record_held(configuration.key) then
+        return
+    end
     local number = profile_state.find_profile_number_to_update(self.state, configuration.key)
     if not number then
         return
@@ -369,8 +398,10 @@ function ProfileController:capture_active_arrangement()
     self:write_state()
 end
 
----Updates the record of the active profile at once, and ends its pause, because the user asks for
----a record of the windows as they are.
+---Updates the record of the active profile at once, and ends its pause and the hold of the records
+---of the monitor configuration now, because the user asks for a record of the windows as they are.
+---The automatic arrangements after a switch or a restore that did not end cleanly stop, and their
+---count starts again.
 ---While a switch, a restore or the wait after a change of the monitors runs, nothing changes, as
 ---the capture says.
 function ProfileController:save_arrangement_now()
@@ -380,14 +411,28 @@ function ProfileController:save_arrangement_now()
     local is_pause_ended = self.state.is_active_profile_paused
     if is_pause_ended then
         self.state = profile_state.with_pause_ended(self.state)
+    end
+    local configuration_key = self:read_monitor_configuration().key
+    local is_hold_ended = self:is_record_held(configuration_key)
+    if is_hold_ended then
+        self.state = profile_state.with_configuration_restored(self.state, configuration_key)
+        self.log.i(string.format("the records of %s are no longer held", configuration_key))
+    end
+    self.unfinished_count = 0
+    self:stop_recovery()
+    if is_pause_ended or is_hold_ended then
         self:refresh_menu()
     end
-    if self:alert_configuration_left_to_macos(self:read_monitor_configuration().key) then
+    if self:alert_configuration_left_to_macos(configuration_key) then
         -- The capture writes the state in the other case.
-        if is_pause_ended then
+        if is_pause_ended or is_hold_ended then
             self:write_state()
         end
         return
+    end
+    if is_hold_ended then
+        -- The capture writes nothing while the screens lag, and the hold has ended all the same.
+        self:write_state()
     end
     self:capture_active_arrangement()
 end
@@ -446,11 +491,16 @@ end
 ---A held active profile, as `is_active_profile_held` says, keeps its record and its numbers, so the
 ---state is written for a change of the counts alone.
 ---Nothing is updated while the screens of Hammerspoon lag behind the displays of macOS.
+---While the records of the monitor configuration now are held, as `is_record_held` says, the
+---numbers of desktops stay as they were too, because the desktops that macOS moved would become
+---the last reading, and the next restore would count the desktops that it puts back as desktops
+---that the user added.
 function ProfileController:update_records_and_numbers()
     if self:hold_records_while_screens_lag() then
         return
     end
-    local are_counts_changed = self:track_desktop_counts()
+    local are_counts_changed = not self:is_record_held(self:read_monitor_configuration().key)
+        and self:track_desktop_counts()
     if self:is_active_profile_held() then
         if are_counts_changed then
             self:write_state()
@@ -535,13 +585,14 @@ end
 
 ---Brings the matched windows to the desktops and frames that the arrangement records.
 ---`on_done` also receives the recorded desktops to show, the desktop of the screen of the focus
----last, which the caller shows after the removal of the extra desktops.
+---last, which the caller shows after the removal of the extra desktops, and whether a step of the
+---restore raised, as `restore_windows.apply` says.
 ---@param number integer
 ---@param arrangement Arrangement
 ---@param matches WindowMatch[]
 ---@param window_by_id table<integer, table> the hs.window of each matched window id
 ---@param busy_text string the message of the switch or the restore
----@param on_done fun(failures: string[], desktops_to_show: ScreenDesktop[])
+---@param on_done fun(failures: string[], desktops_to_show: ScreenDesktop[], has_raised: boolean)
 function ProfileController:restore_matched_windows(
     number,
     arrangement,
@@ -591,8 +642,8 @@ function ProfileController:restore_matched_windows(
     restore_windows.apply(
         plan,
         context,
-        self.watchdog:continue(function(failures)
-            on_done(failures, plan.shown_desktops)
+        self.watchdog:continue(function(failures, has_raised)
+            on_done(failures, plan.shown_desktops, has_raised)
         end)
     )
 end
@@ -625,11 +676,12 @@ function ProfileController:match_with_unreached(arrangement, managed_windows, un
     return match_result, open_windows
 end
 
----Restores the open windows of an arrangement, and returns the recorded desktops to show.
+---Restores the open windows of an arrangement, and returns the recorded desktops to show and
+---whether a step of the restore raised.
 ---@param number integer
 ---@param saved_arrangement Arrangement
 ---@param busy_text string
----@param on_done fun(failures: string[], desktops: ScreenDesktop[])
+---@param on_done fun(failures: string[], desktops: ScreenDesktop[], has_raised: boolean)
 function ProfileController:restore_open_windows(number, saved_arrangement, busy_text, on_done)
     local arrangement = app_pool.keep_managed_records(self.state.app_pool, saved_arrangement)
     local windows =
@@ -731,34 +783,347 @@ function ProfileController:bring_into_view(arrangement, windows_to_reach, on_don
     end)
 end
 
+---Marks the monitor configuration of a switch or a restore that starts as unrestored, in the state
+---file at once, so that its records stay as they were until the work ends cleanly, also through a
+---reload or a crash of Hammerspoon in between, as `is_record_held` says.
+---@param configuration_key string the monitor configuration of the work
+---@param number integer the profile that the work arranges
+function ProfileController:mark_work_started(configuration_key, number)
+    self.work_configuration_key = configuration_key
+    self.work_profile_number = number
+    self.window_ids_out_of_sight = {}
+    self.work_failed_refresh_mark = self.window_inventory.failed_refresh_count
+    self.work_failed_step_mark = mission_control_desktops.count_failed_steps()
+    self.state = profile_state.with_configuration_unrestored(self.state, configuration_key)
+    self:write_state()
+end
+
+---@return boolean whether each refresh of the list of all windows that ended since the switch or
+---the restore that runs started took its list, as `window_inventory.refresh` says, also when a
+---later refresh took one, because a step of the work may have gone without the list
+function ProfileController:did_work_take_list()
+    return self.window_inventory.failed_refresh_count == self.work_failed_refresh_mark
+end
+
+---@return boolean whether a step in Mission Control raised since the switch or the restore that
+---runs started, which ends its opening with an ordinary failure, as
+---`mission_control_desktops.count_failed_steps` says
+function ProfileController:did_work_raise_in_mission_control()
+    return mission_control_desktops.count_failed_steps() ~= self.work_failed_step_mark
+end
+
 ---Ends the work of a switch or a restore: stops its watchdog, lets the next work start, and closes
 ---its message.
+---A clean end, in which no step raised and each refresh of the list of all windows took its list,
+---ends the mark of its own monitor configuration, as `mark_work_started` says, and the automatic
+---arrangements after an earlier work that did not end cleanly.
+---Another end keeps the mark, as `handle_unfinished_work` says, because the windows and the
+---desktops may sit halfway.
+---A failure such as a window that could not move still ends cleanly, because such failures are
+---common.
 ---@param work_number integer
+---@param has_raised boolean|nil whether a step of the restore raised
 ---@return boolean whether the work still ran, and the watchdog had not stopped it
-function ProfileController:end_switch_or_restore_work(work_number)
+function ProfileController:end_switch_or_restore_work(work_number, has_raised)
     if not self.watchdog:stop(work_number) then
         return false
     end
+    local has_step_raised = has_raised or self:did_work_raise_in_mission_control()
+    local is_clean = not has_step_raised and self:did_work_take_list()
+    local configuration_key = self.work_configuration_key
+    local profile_number = self.work_profile_number
     self.is_switch_or_restore_running = false
+    self.work_configuration_key = nil
+    self.work_profile_number = nil
+    self.window_ids_out_of_sight = {}
     self:end_busy_message()
+    if not is_clean then
+        self:handle_unfinished_work(
+            configuration_key,
+            has_step_raised and "whose step failed with an error"
+                or "whose list of all windows failed",
+            profile_number
+        )
+        return true
+    end
+    self.unfinished_count = 0
+    self:stop_recovery()
+    if configuration_key and self:is_record_held(configuration_key) then
+        self.state = profile_state.with_configuration_restored(self.state, configuration_key)
+        self:write_state()
+    end
+    self:refresh_menu()
     return true
+end
+
+---Runs the call, and logs its error, so that the steps after it still run.
+---@param description string what the call does, for the log
+---@param call fun()
+function ProfileController:call_logging_errors(description, call)
+    local is_done, failure = xpcall(call, debug.traceback)
+    if not is_done then
+        self.log.e(string.format("%s failed: %s", description, tostring(failure)))
+    end
 end
 
 ---Ends a switch, a restore or a press that did not finish, so that the next one can start.
 ---The steps that still run act no further, because the number of the work has changed and the
 ---openings of Mission Control have stopped.
+---The flags of the work turn false first, and each later call runs under a guard, so that an error
+---of one of them never leaves the work running for good.
+---A switch or a restore keeps the records of its monitor configuration as they were, and the active
+---profile is arranged again, as `handle_unfinished_work` says.
 function ProfileController:stop_unfinished_work()
-    local message = string.format(
-        "Desktop Manager stopped a switch that did not finish within %g seconds",
-        self.settings.timing.busy_watchdog_seconds
-    )
-    self.log.e(message)
-    mission_control_desktops.stop_openings()
+    local was_arranging = self.is_switch_or_restore_running
+    local configuration_key = self.work_configuration_key
+    local profile_number = self.work_profile_number
     self.is_switch_or_restore_running = false
     self.is_press_running = false
-    self:end_busy_message()
-    self:report_failures({ message })
+    self.work_configuration_key = nil
+    self.work_profile_number = nil
+    self.window_ids_out_of_sight = {}
+    local seconds = self.settings.timing.busy_watchdog_seconds
+    local message = string.format(
+        "Desktop Manager stopped a switch that did not finish within %g seconds",
+        seconds
+    )
+    self.log.e(message)
+    self:call_logging_errors("closing Mission Control", function()
+        mission_control_desktops.stop_openings()
+    end)
+    self:call_logging_errors("closing the busy message", function()
+        self:end_busy_message()
+    end)
+    if was_arranging then
+        self:handle_unfinished_work(
+            configuration_key,
+            string.format("which did not finish within %g seconds", seconds),
+            profile_number
+        )
+        return
+    end
+    self:call_logging_errors("reporting the stop", function()
+        self:report_failures({ message })
+    end)
     self:resume_saves()
+end
+
+---@param message string
+function ProfileController:alert_and_notify(message)
+    self.log.w(message)
+    hs.alert.show(message, FAILURE_ALERT_SECONDS)
+    notify(message)
+end
+
+---@return string the name of the active profile, which an automatic arrangement arranges
+function ProfileController:describe_arranged_profile()
+    local number = self.state.active_profile_number
+    return number and profile_state.profile_or_default(self.state, number).name or "the windows"
+end
+
+---Keeps the records of the monitor configuration of a switch or a restore that did not end cleanly
+---as they were, and arranges the active profile again, after `screen_settle_seconds` the first
+---time and after `LATER_RETRY_SECONDS` the second time, at most `MAX_AUTOMATIC_RESTORES` times in a
+---row.
+---The first end of the row shows an alert that says so, the middle ones are logged, and the end
+---after the last arrangement shows an alert that names the way out, after which the records stay
+---held until a switch or a restore under the configuration ends cleanly or the user saves them.
+---When no profile updates the configuration, as while no profile is active or the active profile
+---is paused, nothing is arranged again, and an alert names the way out at once.
+---The saves resume, because the mark leaves the records of the configuration alone, and the
+---records of the other configurations go on.
+---A restore after a change of the monitors that waits already arranges the windows again.
+---@param configuration_key string|nil the configuration of the work, or nil when it could not be
+---read
+---@param reason string why the work did not end cleanly, after its configuration in the alert
+---@param work_profile_number integer|nil the profile that the work arranged, or nil for the active
+---profile
+function ProfileController:handle_unfinished_work(configuration_key, reason, work_profile_number)
+    self.unfinished_count = self.unfinished_count + 1
+    if configuration_key and not self:is_record_held(configuration_key) then
+        self.state = profile_state.with_configuration_unrestored(self.state, configuration_key)
+        self:write_state()
+    end
+    self:resume_saves()
+    local name = self:describe_arranged_profile()
+    local work_name = work_profile_number
+            and profile_state.profile_or_default(self.state, work_profile_number).name
+        or name
+    local described_key = configuration_key or "the monitors now"
+    local save_title = status_menu.describe_save_title(self.state, described_key)
+    -- A configuration that could not be read is left to the automatic arrangement, which reads it
+    -- again.
+    local is_arranged_again = configuration_key == nil
+        or profile_state.find_profile_number_to_update(self.state, configuration_key) ~= nil
+    if not is_arranged_again then
+        self:alert_and_notify(
+            string.format(
+                "Desktop Manager stopped arranging %s for %s, %s. The record of %s stays as it"
+                    .. " was until a switch under it ends, or %s records the windows as they are.",
+                work_name,
+                described_key,
+                reason,
+                described_key,
+                save_title
+            )
+        )
+    elseif self.unfinished_count <= MAX_AUTOMATIC_RESTORES then
+        if not self.screen_timer then
+            self:schedule_automatic_restore(
+                self.unfinished_count == 1 and self.settings.timing.screen_settle_seconds
+                    or LATER_RETRY_SECONDS
+            )
+        end
+        local message = string.format(
+            "Desktop Manager stopped arranging %s for %s, %s, and arranges %s again",
+            work_name,
+            described_key,
+            reason,
+            work_name == name and "it" or name
+        )
+        if self.unfinished_count == 1 then
+            self:alert_and_notify(message)
+        else
+            self.log.w(message)
+        end
+    else
+        local message = string.format(
+            "Desktop Manager keeps the record of %s as it was, because arranging %s did not finish"
+                .. " %d times. %s records the windows as they are.",
+            described_key,
+            name,
+            MAX_AUTOMATIC_RESTORES + 1,
+            save_title
+        )
+        if self.unfinished_count == MAX_AUTOMATIC_RESTORES + 1 then
+            self:alert_and_notify(message)
+        else
+            self.log.w(message)
+        end
+    end
+    self:refresh_menu()
+end
+
+---Arranges the active profile again after the wait, as `restore_held_configuration` says.
+---@param seconds number
+function ProfileController:schedule_automatic_restore(seconds)
+    self:stop_recovery()
+    self.recovery_timer = retained_timers.after(seconds, function()
+        self.recovery_timer = nil
+        local is_started, failure = xpcall(function()
+            self:restore_held_configuration()
+        end, debug.traceback)
+        if not is_started then
+            self:handle_restore_start_failure(failure, "whose start failed with an error")
+        end
+    end)
+end
+
+---Stops the wait of an automatic arrangement, as a switch of the user, a deactivation, a change of
+---the monitors, a clean end and a save of the layout do.
+function ProfileController:stop_recovery()
+    retained_timers.stop(self.recovery_timer)
+    self.recovery_timer = nil
+end
+
+---Restores the record of the active profile for the monitor configuration now, as after a change of
+---the monitors, when the records of the configuration are held.
+---It waits again while a switch, a restore or a press runs, and leaves the arrangement to a restore
+---after a change of the monitors that waits, or to the wait for screens that lag.
+---It does nothing when another configuration is current or no profile updates the configuration
+---now, as while the active profile is paused.
+function ProfileController:restore_held_configuration()
+    if self.screen_timer then
+        return
+    end
+    if self:is_work_running() then
+        self:schedule_automatic_restore(self.settings.timing.screen_settle_seconds)
+        return
+    end
+    if self:hold_records_while_screens_lag() then
+        return
+    end
+    local configuration_key = self:read_monitor_configuration().key
+    if not self:is_record_held(configuration_key) or not self:find_profile_number_to_update() then
+        return
+    end
+    self.log.i(
+        string.format(
+            "arranging %s for %s again, attempt %d",
+            self:describe_arranged_profile(),
+            configuration_key,
+            self.unfinished_count + 1
+        )
+    )
+    self.are_saves_suspended = true
+    self:stop_pending_saves()
+    self:restore_after_screens_changed()
+end
+
+---Arranges the active profile again soon after the start, when the state file marks the monitor
+---configuration now as unrestored, because a switch or a restore under it had not ended when
+---Hammerspoon stopped, as `mark_work_started` says.
+---A pause at the start, or a profile that leaves the configuration to macOS, leaves the records
+---held until a switch or a restore under the configuration ends cleanly.
+function ProfileController:schedule_restore_at_start()
+    local configuration_key = self:read_monitor_configuration().key
+    if not self:is_record_held(configuration_key) then
+        return
+    end
+    if not self:find_profile_number_to_update() then
+        self.log.w(
+            string.format(
+                "the records of %s are held after an arrangement that did not finish",
+                configuration_key
+            )
+        )
+        return
+    end
+    self.log.w(
+        string.format(
+            "the records of %s are held after an arrangement that did not finish, so %s is"
+                .. " arranged again",
+            configuration_key,
+            self:describe_arranged_profile()
+        )
+    )
+    self:schedule_automatic_restore(self.settings.timing.screen_settle_seconds)
+end
+
+---@return string|nil the monitor configuration now while its records are held and no switch or
+---restore runs, as the menu bar item shows it
+function ProfileController:read_shown_hold()
+    if self.is_switch_or_restore_running then
+        return nil
+    end
+    local is_read, configuration = pcall(self.read_monitor_configuration, self)
+    if is_read and self:is_record_held(configuration.key) then
+        return configuration.key
+    end
+    return nil
+end
+
+---Refuses a switch while the monitors settle, as `wait_for_screens` says, because the screens of
+---Hammerspoon may lag behind the displays of macOS, and a switch would read its monitor
+---configuration from those screens.
+---The restore after the change of the monitors arranges the active profile once they settle, and
+---an alert says that the switch did not start, so that the user asks for it again.
+---@param number integer the profile of the switch
+---@return boolean whether the switch is refused
+function ProfileController:refuse_while_screens_settle(number)
+    if not self.screen_timer then
+        return false
+    end
+    local name = profile_state.profile_or_default(self.state, number).name
+    self.log.i(string.format("the switch to %s waits for the monitors to settle", name))
+    hs.alert.show(
+        string.format(
+            "The switch to %s did not start, because the monitors are settling. Switch again"
+                .. " once they have settled.",
+            name
+        )
+    )
+    return true
 end
 
 ---Switches to the profile, or restores the layout of the active profile while it is paused.
@@ -772,8 +1137,15 @@ function ProfileController:activate_profile(number)
     if self.state.active_profile_number == number and not self.state.is_active_profile_paused then
         return
     end
+    if self:refuse_while_screens_settle(number) then
+        return
+    end
     local started_at = hs.timer.secondsSinceEpoch()
     self:capture_active_arrangement()
+    -- The capture may have found the screens of Hammerspoon behind the displays of macOS.
+    if self:refuse_while_screens_settle(number) then
+        return
+    end
     local configuration_key = self:read_monitor_configuration().key
     if not profile_state.manages_configuration(self.state, number, configuration_key) then
         self.state = profile_state.with_active_profile_number(self.state, number)
@@ -782,8 +1154,11 @@ function ProfileController:activate_profile(number)
         self:alert_configuration_left_to_macos(configuration_key)
         return
     end
+    -- The switch of the user replaces an automatic arrangement that waits.
+    self:stop_recovery()
     self.is_switch_or_restore_running = true
     local work_number = self.watchdog:start()
+    self:mark_work_started(configuration_key, number)
     self:stop_pending_saves()
     local name = profile_state.profile_or_default(self.state, number).name
     self:show_busy_message(describe_arranging(name))
@@ -895,8 +1270,9 @@ end
 
 ---@param switch RunningSwitch
 ---@param failures string[]
-function ProfileController:finish_switch(switch, failures)
-    if not self:end_switch_or_restore_work(switch.work_number) then
+---@param has_raised boolean whether a step of the restore raised
+function ProfileController:finish_switch(switch, failures, has_raised)
+    if not self:end_switch_or_restore_work(switch.work_number, has_raised) then
         return
     end
     self:schedule_save()
@@ -946,7 +1322,7 @@ function ProfileController:conceal_and_restore(switch, earlier_failures)
     self:refresh_menu()
     if not switch.has_layout then
         hs.alert.show(switch.name)
-        self:finish_switch(switch, failures)
+        self:finish_switch(switch, failures, false)
         return
     end
     retained_timers.after(
@@ -987,7 +1363,7 @@ function ProfileController:restore_profile_layout(
                 concatenate_lists.concatenate(match_result.matches, new_matches),
                 window_by_id,
                 switch.busy_text,
-                function(restore_failures, desktops_to_show)
+                function(restore_failures, desktops_to_show, has_raised)
                     extra_desktops.show_desktops_and_remove_extra_ones(
                         arrangement,
                         desktops_to_show,
@@ -1000,7 +1376,8 @@ function ProfileController:restore_profile_layout(
                                     new_window_failures,
                                     restore_failures,
                                     desktop_failures
-                                )
+                                ),
+                                has_raised
                             )
                         end
                     )
@@ -1017,6 +1394,7 @@ function ProfileController:deactivate_profile()
     if not self.state.active_profile_number then
         return
     end
+    self:stop_recovery()
     self:capture_active_arrangement()
     self.state = profile_state.with_active_profile_number(self.state, nil)
     self:update_numbers_of_profile_0()
@@ -1365,8 +1743,30 @@ function ProfileController:open_app_pool_window()
     })
 end
 
+---Changes the monitor matching, which changes the key of every monitor configuration.
+---The change waits while a switch, a restore or a press runs, while the monitors settle, and while
+---the records of the monitor configuration now are held, because a switch or a restore reads the
+---configuration at several steps, and the hold names the configuration by its key.
 ---@param matching string
 function ProfileController:set_monitor_matching(matching)
+    if self:refuse_while_busy() then
+        return
+    end
+    if self.are_saves_suspended then
+        hs.alert.show(MONITORS_CHANGED_MESSAGE)
+        return
+    end
+    local configuration_key = self:read_monitor_configuration().key
+    if self:is_record_held(configuration_key) then
+        hs.alert.show(
+            string.format(
+                "The record of %s is held, so the monitor matching stays until %s",
+                configuration_key,
+                status_menu.describe_save_title(self.state, configuration_key)
+            )
+        )
+        return
+    end
     self:capture_active_arrangement()
     self.state = profile_state.with_monitor_matching(self.state, matching)
     self:write_state()
@@ -1385,9 +1785,15 @@ function ProfileController:read_numbering_profile()
 end
 
 ---@return boolean whether a profile is active and the updates leave its records alone, because it
----is paused or leaves the monitor configuration to macOS
+---is paused, leaves the monitor configuration to macOS, or the records of the configuration are
+---held, as `is_record_held` says
 function ProfileController:is_active_profile_held()
-    return self.state.active_profile_number ~= nil and not self:find_profile_number_to_update()
+    if self.state.active_profile_number == nil then
+        return false
+    end
+    local configuration_key = self:read_monitor_configuration().key
+    return not profile_state.find_profile_number_to_update(self.state, configuration_key)
+        or self:is_record_held(configuration_key)
 end
 
 ---Gives the default numbers again after a change of the application numbers.
@@ -1583,6 +1989,9 @@ function ProfileController:record_desktops_in_view()
         return
     end
     local configuration = self:read_monitor_configuration()
+    if self:is_record_held(configuration.key) then
+        return
+    end
     local desktop_layout = read_desktops.read_desktop_layout()
     if
         not desktop_counts.is_same_reading(
@@ -1608,10 +2017,16 @@ end
 ---Records the desktop that a press showed as the desktop that its screen shows and as the screen of
 ---the focus, in the arrangement of the active profile for the monitor configuration of the press.
 ---A change of monitors during the press, or before the next save, then restores that desktop.
+---Nothing is recorded while a switch or a restore runs, or while the records of the configuration
+---are held, as `is_record_held` says, because the desktops then sit where the arrangement left
+---them.
 ---@param configuration_key string
 ---@param slot_key string
 ---@param desktop_number integer
 function ProfileController:record_shown_desktop(configuration_key, slot_key, desktop_number)
+    if self.is_switch_or_restore_running or self:is_record_held(configuration_key) then
+        return
+    end
     if self:hold_records_while_screens_lag() then
         return
     end
@@ -1635,7 +2050,8 @@ end
 ---`after_shown` inside the press, so that the message and the refusal of other work hold until it
 ---ends, as during the wait until accessibility reaches a window.
 ---A desktop that shows already needs no press.
----The arrangement of the active profile records the desktop that the press showed.
+---The arrangement of the active profile records the desktop that the press showed, unless the
+---press started while the monitors settled, when the desktops are those that macOS left.
 ---A chosen window lets the press focus another window of its application first, as
 ---`mission_control_desktops.show_space` says.
 ---@param space_id integer
@@ -1655,6 +2071,7 @@ function ProfileController:show_space(space_id, after_shown, on_done, chosen_win
         return
     end
     local configuration = self:read_monitor_configuration()
+    local is_shown_desktop_recorded = not self.are_saves_suspended
     local location = locate_desktops.locate_space(read_desktops.read_desktop_layout(), space_id)
     local slot = location
         and monitor_configuration.find_slot_of_screen(configuration, location.screen.screen_uuid)
@@ -1682,7 +2099,7 @@ function ProfileController:show_space(space_id, after_shown, on_done, chosen_win
                 on_pressed(error_message)
                 return
             end
-            if slot and location then
+            if slot and location and is_shown_desktop_recorded then
                 self:record_shown_desktop(configuration.key, slot.slot_key, location.desktop_number)
             end
             run_after_shown(on_pressed)
@@ -1871,6 +2288,8 @@ end
 
 ---Unhiding an application shows all its windows.
 ---During a switch, the windows that the profile entered keeps out of sight are minimized again.
+---A restore after a change of monitors takes no window out of sight, because the set of those
+---windows is empty outside the switch that filled it.
 ---After an unhide that the user makes, the next capture records the windows in sight.
 ---@param application table an hs.application
 function ProfileController:handle_application_unhidden(application)
@@ -1937,22 +2356,67 @@ end
 ---runs, so that the change is restored once that work has ended.
 ---The wait restarts as well while the screens of Hammerspoon lag behind the displays of macOS, as
 ---`do_screens_lag` says, because the restore reads the monitor configuration from those screens.
+---An error at the end of the wait ends it as a restore that did not end cleanly, as
+---`handle_restore_start_failure` says, so that the saves never stay suspended without a wait.
 function ProfileController:start_screen_timer()
     retained_timers.stop(self.screen_timer)
     self.screen_timer = retained_timers.after(self.settings.timing.screen_settle_seconds, function()
         self.screen_timer = nil
-        if self:is_work_running() then
-            self:start_screen_timer()
-            return
+        local is_settled, failure = xpcall(function()
+            self:settle_screens()
+        end, debug.traceback)
+        if not is_settled then
+            self:handle_restore_start_failure(
+                failure,
+                "whose wait for the monitors failed with an error"
+            )
         end
-        if do_screens_lag() then
-            self.log.w("the screens of Hammerspoon still lag behind the displays of macOS")
-            self:start_screen_timer()
-            return
-        end
-        self.screen_signature = read_screens.read_signature()
-        self:restore_after_screens_changed()
     end)
+end
+
+---Restores the arrangement after a change of the monitors, or waits again, as `start_screen_timer`
+---says.
+function ProfileController:settle_screens()
+    if self:is_work_running() then
+        self:start_screen_timer()
+        return
+    end
+    if do_screens_lag() then
+        self.log.w("the screens of Hammerspoon still lag behind the displays of macOS")
+        self:start_screen_timer()
+        return
+    end
+    self.screen_signature = read_screens.read_signature()
+    if self.state.is_screen_wait_pending then
+        self.state = profile_state.with_screen_wait_pending(self.state, false)
+        self:write_state()
+    end
+    self:restore_after_screens_changed()
+end
+
+---Ends a restore that raised before it started its work, as when macOS reports no desktops, as a
+---restore that did not end cleanly, which holds the records of the monitor configuration now and
+---arranges the active profile again, as `handle_unfinished_work` says.
+---A restore that raised once its work had started is left to the watchdog, which stops it.
+---@param failure any the error
+---@param reason string why the restore did not end cleanly, for the alert
+function ProfileController:handle_restore_start_failure(failure, reason)
+    self.log.e("the restore of the arrangement failed: " .. tostring(failure))
+    retained_timers.stop(self.screen_timer)
+    self.screen_timer = nil
+    if self.is_switch_or_restore_running then
+        return
+    end
+    -- The arrangement that comes again replaces the restore that the wait would have started.
+    if self.state.is_screen_wait_pending then
+        self.state = profile_state.with_screen_wait_pending(self.state, false)
+        self:write_state()
+    end
+    local is_read, configuration = pcall(self.read_monitor_configuration, self)
+    self:call_logging_errors("closing the busy message", function()
+        self:close_busy_message()
+    end)
+    self:handle_unfinished_work(is_read and configuration.key or nil, reason, nil)
 end
 
 ---macOS reports a change of the screen parameters also when the Dock changes size, and such a
@@ -2020,13 +2484,29 @@ function ProfileController:handle_screens_changed()
 end
 
 ---Suspends the saves and waits for the monitors to settle before the restore.
+---The restore after the change replaces an automatic arrangement that waits.
+---The state file marks the wait as pending until the restore starts, so that a start of
+---Hammerspoon during the wait waits again, as `profile_controller.start` says, instead of recording
+---the windows where macOS moved them.
 function ProfileController:wait_for_screens()
     self.are_saves_suspended = true
+    if not self.state.is_screen_wait_pending then
+        self.state = profile_state.with_screen_wait_pending(self.state, true)
+        self:write_state()
+    end
     self:stop_pending_saves()
+    self:stop_recovery()
     if self:find_profile_number_to_update() and not self:is_work_running() then
         self:show_busy_message(MONITORS_CHANGED_MESSAGE)
     end
     self:start_screen_timer()
+end
+
+---@param configuration_key string
+---@return boolean whether the records of the configuration stay as they were, because a switch or
+---a restore under it started and has not ended cleanly, as `mark_work_started` says
+function ProfileController:is_record_held(configuration_key)
+    return profile_state.is_configuration_unrestored(self.state, configuration_key)
 end
 
 ---Records nothing while the screens of Hammerspoon lag behind the displays of macOS, as
@@ -2070,8 +2550,11 @@ function ProfileController:restore_after_screens_changed()
     local saved_arrangement = profile_state.find_arrangement(self.state, number, configuration.key)
     self.is_switch_or_restore_running = true
     local work_number = self.watchdog:start()
-    local function finish(failures)
-        if not self:end_switch_or_restore_work(work_number) then
+    self:mark_work_started(configuration.key, number)
+    ---@param failures string[]
+    ---@param has_raised boolean|nil whether a step of the restore raised
+    local function finish(failures, has_raised)
+        if not self:end_switch_or_restore_work(work_number, has_raised) then
             return
         end
         self:report_failures(failures)
@@ -2080,13 +2563,16 @@ function ProfileController:restore_after_screens_changed()
     local name = profile_state.profile_or_default(self.state, number).name
     if not saved_arrangement then
         self:close_busy_message()
-        hs.alert.show(
-            string.format(
-                "%s has no layout for %s yet, so the windows stay where macOS put them",
-                name,
-                configuration.key
+        -- An automatic arrangement after one that did not end said so in its first alert already.
+        if self.unfinished_count == 0 then
+            hs.alert.show(
+                string.format(
+                    "%s has no layout for %s yet, so the windows stay where macOS put them",
+                    name,
+                    configuration.key
+                )
             )
-        )
+        end
         extra_desktops.remove_extra_desktops(
             self.state.desktop_counts.kept,
             nil,
@@ -2123,7 +2609,7 @@ function ProfileController:restore_after_screens_changed()
                     number,
                     saved_arrangement,
                     busy_text,
-                    function(restore_failures, desktops_to_show)
+                    function(restore_failures, desktops_to_show, has_raised)
                         extra_desktops.show_desktops_and_remove_extra_ones(
                             arrangement,
                             desktops_to_show,
@@ -2134,7 +2620,8 @@ function ProfileController:restore_after_screens_changed()
                                         into_view_failures,
                                         restore_failures,
                                         desktop_failures
-                                    )
+                                    ),
+                                    has_raised
                                 )
                             end
                         )
@@ -2357,6 +2844,9 @@ function profile_controller.start(unchecked_settings, shortcuts)
         is_switch_or_restore_running = false,
         is_press_running = false,
         are_saves_suspended = false,
+        unfinished_count = 0,
+        work_failed_refresh_mark = 0,
+        work_failed_step_mark = 0,
         window_ids_out_of_sight = {},
         window_inventory = window_inventory.new(),
         named_bundle_ids = {},
@@ -2367,7 +2857,7 @@ function profile_controller.start(unchecked_settings, shortcuts)
     end
     controller.watchdog = work_watchdog.new(settings.timing, function()
         controller:stop_unfinished_work()
-    end)
+    end, controller.log)
     controller.preview_loader = window_previews.new_loader(settings, controller.log)
     local state, warning =
         state_file.read(settings.state_file_path, settings.initial_monitor_matching)
@@ -2404,6 +2894,14 @@ function profile_controller.start(unchecked_settings, shortcuts)
         controller:run_url_command(params)
     end)
     controller:start_watchers()
+    if controller.state.is_screen_wait_pending then
+        -- Hammerspoon stopped while the monitors settled, so the restore after the change of the
+        -- monitors runs once they settle, as after the change itself.
+        controller.log.w("the monitors were settling when Hammerspoon stopped, so the wait goes on")
+        controller:wait_for_screens()
+    else
+        controller:schedule_restore_at_start()
+    end
     controller:refresh_window_inventory(nil)
     if not controller.state.active_profile_number then
         controller:schedule_save()
